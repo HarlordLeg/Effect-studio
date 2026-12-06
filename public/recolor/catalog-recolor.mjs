@@ -389,6 +389,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     }
   }
   async function chooseTab(value) {
+    if (!inventory) return;
     sceneRevision++;
     player.stop();
     tab = value;
@@ -413,6 +414,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     }
   }
   function drawTargets() {
+    if (!inventory) return;
     const box = $('[data-targets]');
     box.replaceChildren();
     const rows =
