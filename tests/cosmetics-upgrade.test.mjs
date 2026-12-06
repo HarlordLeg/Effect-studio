@@ -404,6 +404,21 @@ test('Aghanim shader accepts RGB only for the supported shader and gates the nat
     fs.rmSync(f.root, { recursive: true, force: true });
   }
 });
+test('weather-only packaging ships the map without an empty placeholder VPK', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'des-packaging-'));
+  try {
+    const main = path.join(root, 'pak21_dir.vpk');
+    fs.writeFileSync(main, Buffer.from('stub'));
+    const job = { file: main, filename: 'pak21_dir.vpk', _weatherDetails: ['Погода: x'], _emptyMain: true };
+    finishCosmeticPackage(job, Buffer.from('terrain'));
+    const files = unzip(fs.readFileSync(job.file));
+    assert.deepEqual([...files.keys()].sort(), ['INSTALL.txt', 'maps/dota.vpk']);
+    assert.equal(files.get('maps/dota.vpk').toString(), 'terrain');
+    assert.equal(job._emptyMain, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 test('attack packaging preserves a separate terrain map too', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'des-packaging-'));
   try {
