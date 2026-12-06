@@ -195,7 +195,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
   async function prepareItem() {
     const textures = new Map(),
       descriptions = [];
-    for (const r of inventory.itemMaterials) {
+    for (const r of inventory?.itemMaterials ?? []) {
       const desc = await material(r.path);
       descriptions.push(desc);
       for (const t of plain(desc.tree).m_textureParams ?? []) {
@@ -210,7 +210,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     return { descriptions, textures };
   }
   async function liveItem() {
-    if (!viewer?.source || !state.item || compare) return;
+    if (!inventory || !viewer?.source || !state.item || compare) return;
     const c = structuredClone(state.item),
       rgb = hexRgb(c.hex),
       ticket = revision,
@@ -223,7 +223,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
         .map(b => base(b.material))
     );
     player.tintMaterials(
-      inventory.itemMaterials.filter(r => !textured.has(base(r.path))).map(r => r.path),
+      (inventory?.itemMaterials ?? []).filter(r => !textured.has(base(r.path))).map(r => r.path),
       rgb,
       c.brightness
     );
@@ -456,7 +456,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
       box.append(b);
     }
     if (tab !== 'item' && !rows.length) box.append(el('p', 'tr-muted', 'У этой вещи нет такого изменения.'));
-    const available = tab === 'item' ? inventory.itemMaterials.length : rows.length;
+    const available = tab === 'item' ? (inventory.itemMaterials?.length ?? 0) : rows.length;
     for (const n of [$('[data-color]'), $('[data-brightness]'), $('[data-mode]'), $('[data-reset]')])
       n.inert = !available;
     $('[data-cast]').disabled = tab !== 'ability' || !rows.length;
