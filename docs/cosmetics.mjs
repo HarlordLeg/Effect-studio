@@ -1,12 +1,25 @@
 import {etherealInfoButton} from './ethereal-info.mjs';
 import './color-picker.mjs';
 import {chooseCosmetic,requestCosmetic,requestWeather,cosmeticBasket,sharedBuildPayload} from './cosmetics-store.mjs';
+// Where the ready-made terrain maps come from.
+const terrainSourceUrl = 'https://github.com/h6rd/Dota2PornFx/releases/tag/terrains';
+const githubIcon =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
+function sourcePlate(doc, className, content) {
+  const link = doc.createElement('a');
+  link.className = className;
+  link.href = terrainSourceUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.innerHTML = githubIcon + content + '<i aria-hidden="true">↗</i>';
+  return link;
+}
 export function initCosmetics(catalog,{api,token,onEnter,adminMode=false,resourceUrl=url=>url}){
  const doc=document,tab=doc.getElementById(adminMode?'admin-cosmetics-tab':'mode-cosmetics'),root=doc.getElementById('cosmetics-studio');if(!tab||!root)return;
  root.classList.toggle('has-shared-basket',!adminMode);
  const weatherTab=adminMode?null:doc.getElementById('mode-weather');let weatherOnly=false;
  let active=true,data=null,category='ward',query='',working=false,loading=null;const drafts=new Map();
- root.innerHTML='<div class="cosmetics-layout"><aside class="cosmetics-categories"></aside><section class="cosmetics-browser"><h2></h2><input type="search" placeholder="Поиск косметики" aria-label="Поиск косметики"><div class="cosmetics-courier-effects" hidden></div><div class="cosmetics-grid"></div></section><aside class="cosmetics-basket"><h2>Корзина</h2><div class="cosmetics-selected"></div><label>Номер VPK <input class="cosmetics-number" type="number" min="1" max="99" value="1"></label><button class="primary cosmetics-build">Собрать VPK</button><p class="cosmetics-status" role="status"></p></aside></div>';
+ root.innerHTML='<div class="cosmetics-layout"><aside class="cosmetics-categories"></aside><section class="cosmetics-browser"><h2></h2><input type="search" placeholder="Поиск косметики" aria-label="Поиск косметики"><div class="cosmetics-courier-effects" hidden></div><div class="cosmetics-grid"></div><div class="cosmetics-source-slot"></div></section><aside class="cosmetics-basket"><h2>Корзина</h2><div class="cosmetics-selected"></div><label>Номер VPK <input class="cosmetics-number" type="number" min="1" max="99" value="1"></label><button class="primary cosmetics-build">Собрать VPK</button><p class="cosmetics-status" role="status"></p></aside></div>';
  const find=s=>root.querySelector(s),say=text=>{if(active)find('.cosmetics-status').textContent=text;};
 
  function draft(item){let value=drafts.get(item.id);if(!value){const current=cosmeticBasket().find(i=>i.id===item.id),first=item.styles?.find(s=>s.available)??item.styles?.[0];value={styleId:current?.styleId??first?.id??'0',effectIds:[...(current?.effectIds??[])],courierColor:current?.courierColor??null,color:current?.color??null};drafts.set(item.id,value);}return value;}
@@ -27,8 +40,8 @@ export function initCosmetics(catalog,{api,token,onEnter,adminMode=false,resourc
    const refresh=()=>{const style=item.styles?.find(s=>s.id===options.styleId);button.disabled=working||!(style?.available??item.available);button.textContent=item.category==='weather'?(current?.id===item.id?'Изменить карту':'Выбрать карту'):(current?.id===item.id?'Убрать':'Выбрать');const reason=style?.reason??item.reason??'';note.textContent=reason.startsWith('Нет ресурсов HUD:')?'Этот HUD использует отдельные панели Panorama.':reason;note.title=reason;note.hidden=!note.textContent;};
    button.onclick=()=>item.category==='weather'?pickMap(item):requestCosmetic(category,current?.id===item.id?null:{...item,...options});card.append(image,name);
    if(item.styles?.length>1){const label=doc.createElement('label'),select=doc.createElement('select');label.textContent='Стиль';select.setAttribute('aria-label','Стиль '+item.name);for(const style of item.styles){const option=doc.createElement('option');option.value=style.id;option.textContent=style.name;option.disabled=!style.available;select.append(option);}select.value=options.styleId;select.disabled=working;select.onchange=()=>{options.styleId=select.value;updateImage();refresh();if(current?.id===item.id)chooseCosmetic(category,{...item,...options});};label.append(select);card.append(label);}
-   card.append(button,note);if(item.category==='terrain'){const source=doc.createElement('a');source.className='cosmetic-source';source.href='https://github.com/h6rd/Dota2PornFx/releases/tag/terrains';source.target='_blank';source.rel='noopener noreferrer';source.textContent='Источник';card.append(source);}refresh();return card;
-  }));if(!items.length){const empty=doc.createElement('p');empty.textContent='В подключённых файлах Dota ничего не найдено';find('.cosmetics-grid').append(empty);}drawBasket();
+   card.append(button,note);if(item.category==='terrain'&&item.id!=='terrain-standard')card.append(sourcePlate(doc, 'cosmetic-source', '<span>Dota2PornFx</span>'));refresh();return card;
+  }));if(!items.length){const empty=doc.createElement('p');empty.textContent='В подключённых файлах Dota ничего не найдено';find('.cosmetics-grid').append(empty);}find('.cosmetics-source-slot').replaceChildren(...(category==='weather'?[sourcePlate(doc, 'cosmetic-source source-banner', '<span><b>Источник карт: Dota2PornFx</b><small>Карты обновляются из релиза на GitHub автоматически</small></span>')]:[]));drawBasket();
  }
  globalThis.addEventListener('build-restored',()=>{drafts.clear();draw();});
  function drawBasket(){if(!active)return;const payload=sharedBuildPayload(),basket=find('.cosmetics-selected');basket.replaceChildren();for(const item of cosmeticBasket()){const row=doc.createElement('div'),name=doc.createElement('span'),remove=doc.createElement('button'),style=item.styles?.find(s=>s.id===item.styleId);name.textContent=item.name+(item.terrainName?' · '+item.terrainName:'')+(item.styles?.length>1?' · '+style?.name:'')+(item.effectIds?.length?' · '+item.effectIds.length+' FX':'');remove.textContent='×';remove.setAttribute('aria-label','Убрать '+item.name);remove.disabled=working;remove.onclick=()=>chooseCosmetic(item.category,null);row.append(name,remove);basket.append(row);}find('.cosmetics-build').disabled=working||!payload.cosmetics.length;}

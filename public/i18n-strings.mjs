@@ -99,6 +99,8 @@ export const translations = {
 
   Погода: 'Weather',
   'Карта для погоды': 'Choose terrain for weather',
+  'Источник карт: Dota2PornFx': 'Map source: Dota2PornFx',
+  'Карты обновляются из релиза на GitHub автоматически': 'Maps update automatically from the GitHub release',
   'Поиск карты': 'Search terrains',
   'Выбрать карту': 'Choose terrain',
   'Изменить карту': 'Change terrain',

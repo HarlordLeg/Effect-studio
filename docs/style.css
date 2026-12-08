@@ -228,7 +228,7 @@ html[data-shared-basket=true] .set-basket,html[data-shared-basket=true] #cart-li
 
 .color-values input[type=number]{appearance:textfield}.color-values input::-webkit-inner-spin-button,.color-values input::-webkit-outer-spin-button{appearance:none;margin:0}.cosmetics-browser>input[type=search]{background:#101722;border:1px solid #394758;border-radius:8px;color:#e5e7ec;padding:12px;box-sizing:border-box}
 
-.cosmetic-source{color:var(--accent);font-size:12px;text-decoration:none;align-self:flex-start}.cosmetic-source:hover{text-decoration:underline}.cosmetic-source:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.cosmetic-source{display:flex;align-items:center;gap:9px;width:100%;min-width:0;padding:8px 11px;border:1px solid #2b3b49;border-radius:8px;background:#0f151e;color:#aeb9c8;font-size:11px;line-height:1.4;text-decoration:none;transition:border-color .15s,color .15s}.cosmetic-source svg{width:15px;height:15px;flex:none;fill:currentColor}.cosmetic-source span{flex:1;min-width:0;overflow-wrap:anywhere}.cosmetic-source i{font-style:normal;color:var(--accent)}.cosmetic-source:hover{border-color:var(--accent);color:#e4e7eb}.cosmetic-source:focus-visible{outline:2px solid var(--accent);outline-offset:3px}.source-banner{margin-top:14px;padding:14px 16px;gap:14px;background:#141c25;border-radius:10px}.source-banner svg{width:28px;height:28px}.source-banner b,.source-banner small{display:block}.source-banner b{font-size:13px;color:#e4e7eb}.source-banner small{margin-top:3px;color:var(--muted)}.source-banner i{font-size:17px}
 
 /* Grouped shared basket */
 .basket-group{border:1px solid var(--line,#343744);border-radius:10px;background:#161920;margin:0 0 8px;overflow:hidden}
