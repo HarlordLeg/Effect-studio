@@ -26,6 +26,7 @@ Dota Effect Studio is a web studio and a local Windows application for making Do
 
 - [Studio modes](#studio-modes)
 - [What you can do](#what-you-can-do)
+- [Terrain maps](#terrain-maps)
 - [Quick start](#quick-start)
 - [Recolouring](#recolouring)
 - [Saved builds](#saved-builds)
@@ -38,7 +39,7 @@ Dota Effect Studio is a web studio and a local Windows application for making Do
 
 ## Studio modes
 
-The site opens in English; add `?lang=ru` to the address for Russian. The main page is the effects studio; **Set**, **Cosmetics** and **Weather** are switched with the buttons at the top of the page.
+The site opens in English; add `?lang=ru` to the address for Russian. The main page is the effects studio; **Set**, **Cosmetics** and **Weather** are switched with the buttons on the left (at the top on narrow screens).
 
 | Mode | What it is for |
 |---|---|
@@ -63,6 +64,12 @@ The site opens in English; add `?lang=ru` to the address for Russian. The main p
 - A build with a terrain or emblem attacks comes as a ZIP with `INSTALL.txt` and a separate map file.
 
 Features of the tester studio may differ from the main site. Experimental features are published separately from general builder fixes.
+
+## Terrain maps
+
+The ready-made terrain maps come from the **[Dota2PornFx](https://github.com/h6rd/Dota2PornFx)** project, release [terrains](https://github.com/h6rd/Dota2PornFx/releases/tag/terrains). Thanks to its authors.
+
+The server follows that release on its own: when a map is updated there, usually after a game patch, it downloads the new one and builds terrains and weather on top of it. The default map is taken from the installed game.
 
 ## Quick start
 
