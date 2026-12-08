@@ -528,7 +528,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
         !adminStudioOwner &&
         staticViewer.enabled() &&
         req.method === 'GET' &&
-        /^\/api\/(item-icon|set-icon|cosmetic-icon|stances|cosmetics)$/.test(url.pathname)
+        /^\/api\/(item-icon|set-icon|stances)$/.test(url.pathname)
       )
         return json(res, 404, { error: 'Resource has not been prepublished. Run publish-static-viewer.' });
       if (url.pathname === '/api/preview-view' && req.method === 'POST') {

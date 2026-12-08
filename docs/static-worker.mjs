@@ -188,12 +188,13 @@ async function route(request, event) {
   }
   if (request.method === 'GET' && name === '/api/drow-wardrobe') return proxy(request);
   if (name.startsWith('/api/recolor/')) return proxy(request);
+  // Cosmetics come from the server itself: the published copy lags behind new items and effects.
+  if (request.method === 'GET' && name === '/api/cosmetics') return proxy(request);
   if (request.method === 'GET' && (name.startsWith('/api/') || name.startsWith('/images/'))) {
     const { base, manifest } = await assets(event);
     let ref;
     if (name === '/api/hero-catalog') ref = manifest.heroCatalogs?.[url.searchParams.get('heroId')];
     else if (name === '/api/catalog-search') ref = manifest.catalogSearch;
-    else if (name === '/api/cosmetics') ref = manifest.cosmetics;
     else if (name === '/api/stances') ref = manifest.stances?.[url.searchParams.get('heroId')];
     else {
       url.searchParams.delete('token');
@@ -209,6 +210,7 @@ async function route(request, event) {
     if (ref) return /\.json$/.test(ref) ? publication(new URL(ref, base), event) : fetch(new URL(ref, base));
     if (
       name.startsWith('/images/personas/') ||
+      name === '/api/cosmetic-icon' ||
       (['/api/item-icon', '/api/set-icon'].includes(name) && url.searchParams.get('heroId') === 'drow_ranger')
     )
       return proxy(request);

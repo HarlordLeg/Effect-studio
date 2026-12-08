@@ -35,6 +35,7 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
     working = false,
     loading = null;
   const drafts = new Map();
+  let effectQuery = '';
   root.innerHTML =
     '<div class="cosmetics-layout"><aside class="cosmetics-categories"></aside><section class="cosmetics-browser"><h2></h2><input type="search" placeholder="Поиск косметики" aria-label="Поиск косметики"><div class="cosmetics-courier-effects" hidden></div><div class="cosmetics-grid"></div><div class="cosmetics-source-slot"></div></section><aside class="cosmetics-basket"><h2>Корзина</h2><div class="cosmetics-selected"></div><label>Номер VPK <input class="cosmetics-number" type="number" min="1" max="99" value="1"></label><button class="primary cosmetics-build">Собрать VPK</button><p class="cosmetics-status" role="status"></p></aside></div>';
   const find = s => root.querySelector(s),
@@ -50,7 +51,11 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
       value = {
         styleId: current?.styleId ?? first?.id ?? '0',
         effectIds: [...(current?.effectIds ?? [])],
-        courierColor: current?.courierColor ?? null,
+        courierColor: null,
+        // A saved build with one shared colour becomes the same colour on each of its effects.
+        effectColors: current?.courierColor
+          ? Object.fromEntries((current.effectIds ?? []).map(id => [id, current.courierColor]))
+          : { ...current?.effectColors },
         color: current?.color ?? null
       };
       drafts.set(item.id, value);
@@ -113,11 +118,47 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
     mapDialog.showModal();
     mapDialog.querySelector('input').focus();
   }
+  // Each chosen effect has its own colour; without one it keeps the colour from the game.
+  function tintControl(effect, current, options) {
+    const box = doc.createElement('div'),
+      own = options.effectColors[effect.id],
+      apply = rgb => {
+        if (rgb) options.effectColors[effect.id] = rgb;
+        else delete options.effectColors[effect.id];
+        chooseCosmetic(category, { ...current, ...options });
+      };
+    box.className = 'effect-tint';
+    if (!own) {
+      const add = doc.createElement('button');
+      add.type = 'button';
+      add.className = 'secondary';
+      add.textContent = 'Свой цвет';
+      add.disabled = working;
+      add.onclick = () => apply([255, 120, 50]);
+      box.append(add);
+      return box;
+    }
+    const color = doc.createElement('input'),
+      reset = doc.createElement('button');
+    color.type = 'color';
+    color.value = '#' + own.map(v => v.toString(16).padStart(2, '0')).join('');
+    color.disabled = working;
+    color.setAttribute('aria-label', 'Цвет ' + effect.name);
+    color.onchange = () => apply(color.value.match(/[0-9a-f]{2}/gi).map(v => parseInt(v, 16)));
+    reset.type = 'button';
+    reset.className = 'secondary';
+    reset.textContent = 'Исходный цвет';
+    reset.disabled = working;
+    reset.onclick = () => apply(null);
+    box.append(color, reset);
+    return box;
+  }
   function courierEffects() {
     const area = find('.cosmetics-courier-effects'),
       current = cosmeticBasket().find(i => i.category === category),
       extra = ['courier', 'ward'].includes(category),
       tint = category === 'emblem_attack' || (category === 'map_effect' && current?.id === '18713');
+    const scroll = area.scrollTop;
     area.replaceChildren();
     area.hidden = !extra && !tint;
     if (area.hidden) return;
@@ -134,7 +175,42 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
       area.append(hint);
       return;
     }
+    const head = doc.createElement('div'),
+      picture = doc.createElement('img'),
+      name = doc.createElement('b'),
+      remove = doc.createElement('button'),
+      params = new URLSearchParams({ id: current.id });
+    head.className = 'effects-item';
+    if (current.styles?.some(style => String(style.id) === String(current.styleId)))
+      params.set('styleId', current.styleId);
+    if (token) params.set('token', token);
+    picture.src = (adminMode ? '/api/admin/cosmetic-icon?' : '/api/cosmetic-icon?') + params;
+    picture.alt = current.name;
+    name.textContent = current.name;
+    remove.type = 'button';
+    remove.className = 'secondary';
+    remove.textContent = 'Убрать';
+    remove.disabled = working;
+    remove.onclick = () => requestCosmetic(category, null);
+    head.append(picture, name, remove);
+    area.prepend(head);
     const options = draft(current);
+    const filter = row => {
+      row.hidden = !row.dataset.name.includes(effectQuery.trim().toLowerCase());
+    };
+    if (extra) {
+      const search = doc.createElement('input');
+      search.type = 'search';
+      search.className = 'ethereal-search';
+      search.placeholder = 'Поиск эффектов';
+      search.setAttribute('aria-label', 'Поиск эффектов');
+      search.value = effectQuery;
+      search.oninput = () => {
+        effectQuery = search.value;
+        for (const row of area.querySelectorAll('.effect-choice')) filter(row);
+      };
+      area.append(search);
+    }
     if (extra)
       for (const effect of data.courierEffects ?? []) {
         const label = doc.createElement('label'),
@@ -146,18 +222,26 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
         input.onchange = () => {
           const selected = new Set(options.effectIds);
           input.checked ? selected.add(effect.id) : selected.delete(effect.id);
+          if (!input.checked) delete options.effectColors[effect.id];
           options.effectIds = [...selected];
           chooseCosmetic(category, { ...current, ...options });
         };
         label.append(input, doc.createTextNode(effect.name));
         const row = doc.createElement('div');
         row.className = 'effect-choice';
+        row.dataset.name = effect.name.toLowerCase();
+        filter(row);
         row.append(label);
         const info = etherealInfoButton(effect, { document: doc, resourceUrl });
         if (info) row.append(info);
+        if (input.checked) row.append(tintControl(effect, current, options));
         area.append(row);
       }
-    const field = extra ? 'courierColor' : 'color',
+    if (!tint) {
+      area.scrollTop = scroll;
+      return;
+    }
+    const field = 'color',
       colorLabel = doc.createElement('label'),
       enabled = doc.createElement('input'),
       color = doc.createElement('input');
@@ -175,6 +259,7 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
     colorLabel.append(enabled, doc.createTextNode('Свой цвет RGB'));
     color.setAttribute('aria-label', 'Цвет ' + current.name);
     area.append(colorLabel, color);
+    area.scrollTop = scroll;
   }
 
   let categoryMode = null;
@@ -213,7 +298,7 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
       ...items.map(item => {
         const options = draft(item),
           card = doc.createElement('article');
-        card.className = 'cosmetic-card';
+        card.className = current?.id === item.id ? 'cosmetic-card selected' : 'cosmetic-card';
         const image = doc.createElement('img');
         image.loading = 'lazy';
         image.decoding = 'async';
@@ -259,7 +344,7 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
             ? pickMap(item)
             : requestCosmetic(category, current?.id === item.id ? null : { ...item, ...options });
         card.append(image, name);
-        if (item.styles?.length > 1) {
+        if (item.styles?.length > 1 && item.category !== 'terrain') {
           const label = doc.createElement('label'),
             select = doc.createElement('select');
           label.textContent = 'Стиль';
@@ -319,7 +404,7 @@ export function initCosmetics(catalog, { api, token, onEnter, adminMode = false,
       name.textContent =
         item.name +
         (item.terrainName ? ' · ' + item.terrainName : '') +
-        (item.styles?.length > 1 ? ' · ' + style?.name : '') +
+        (item.styles?.length > 1 && item.category !== 'terrain' ? ' · ' + style?.name : '') +
         (item.effectIds?.length ? ' · ' + item.effectIds.length + ' FX' : '');
       remove.textContent = '×';
       remove.setAttribute('aria-label', 'Убрать ' + item.name);

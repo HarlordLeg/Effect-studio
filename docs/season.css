@@ -1,0 +1,98 @@
+/* Season theme: colours and decoration over theme.css. Remove its two links to turn it off. */
+:root {
+  --bg: #0a1528;
+  --surface: #11213a;
+  --surface-2: #182d4c;
+  --well: #0c192f;
+  --border: #2a4770;
+  --line: #2a4770;
+  --text: #eaf5ff;
+  --muted: #9db6d6;
+  --accent: #8fd3ff;
+  --select: #8fd3ff;
+  /* The one warm thing on a cold page: the button that builds. */
+  --action: #ffb45e;
+  --action-text: #2a1400;
+  --snow: #e8f4ff;
+}
+/* Night sky, two ridges and a pine line along the bottom of the window. */
+body::before,
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+body::before {
+  background:
+    radial-gradient(70% 45% at 18% 0%, #1d4a6e99, transparent 70%),
+    radial-gradient(55% 40% at 82% 4%, #2b3f7d80, transparent 70%),
+    linear-gradient(#0a1528, #0d1c35 60%, #12274533);
+}
+body::after {
+  top: auto;
+  height: 220px;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 220' preserveAspectRatio='none'%3E%3Cpath fill='%23cfe6ff' fill-opacity='.07' d='M0 150C140 90 280 110 420 140S700 190 860 130 1100 80 1200 120V220H0Z'/%3E%3Cpath fill='%23cfe6ff' fill-opacity='.09' d='M0 200C180 140 330 170 520 190S860 130 1010 160 1150 190 1200 175V220H0Z'/%3E%3C/svg%3E")
+      bottom / 100% 220px no-repeat;
+}
+/* Signature: snow lying along the header and on top of the cart. */
+body > header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% - 1px);
+  height: 14px;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 14'%3E%3Cpath fill='%23e8f4ff' d='M0 0h360v4c-9 0-12 6-19 6s-8-5-17-5-13 3-24 3-12-4-22-4-9 9-15 9-5-8-14-8-17 5-30 4-14-4-24-3-9 6-16 6-8-6-18-6-18 4-29 3-11-5-20-4-7 8-13 8-6-7-16-7-18 3-31 2-17-4-28-4-12 3-24 0z'/%3E%3C/svg%3E")
+    top left / 360px 14px repeat-x;
+}
+.shared-basket {
+  background:
+    radial-gradient(60% 14px at 22% 0, var(--snow) 60%, transparent 62%) top / 100% 18px no-repeat,
+    radial-gradient(48% 11px at 70% 0, var(--snow) 60%, transparent 62%) top / 100% 18px no-repeat,
+    linear-gradient(var(--snow), var(--snow)) top / 100% 3px no-repeat,
+    var(--surface);
+  padding-top: 24px;
+}
+.intro h1 em {
+  color: var(--select);
+  text-shadow: 0 0 22px #8fd3ff66;
+}
+.panel,
+.cosmetics-basket {
+  box-shadow: 0 18px 40px #02081433;
+}
+
+/* Falling snow and its switch (season.mjs) */
+.season-snow {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 5;
+  pointer-events: none;
+}
+.season-toggle {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--well);
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+}
+.season-toggle[aria-pressed='true'] {
+  color: var(--snow);
+  border-color: var(--select);
+}
+@media (max-width: 850px) {
+  body::after {
+    height: 150px;
+    opacity: 0.7;
+  }
+}

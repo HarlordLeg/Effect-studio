@@ -1,0 +1,1236 @@
+/* Studio layout: side rail, full-height stage, cart dock. Loaded last; html[data-shell] is set by shell.mjs. */
+:root {
+  --rail: 104px;
+  --dock: 96px;
+  --cut: 12px;
+}
+html[data-shell] main > .intro,
+html[data-shell] main > footer {
+  display: none;
+}
+
+
+@media (min-width: 1100px) {
+  /* Rail */
+  html[data-shell] body > header {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 8;
+    width: var(--rail);
+    height: 100dvh;
+    margin: 0;
+    padding: 16px 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 22px;
+    border: 0;
+    border-right: 1px solid var(--border);
+    background: var(--well);
+  }
+  html[data-shell] body > header::after {
+    content: none;
+  }
+  html[data-shell] header .brand {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+  }
+  html[data-shell] header .brand svg {
+    width: 60px;
+    height: 60px;
+  }
+  html[data-shell] header .brand-name {
+    display: block;
+    font-size: 15px;
+    text-align: center;
+    white-space: normal;
+  }
+  html[data-shell] header .studio-modes {
+    display: flex;
+    flex-direction: column;
+    width: auto;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  html[data-shell] header .studio-modes > a.secondary {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 12px 4px;
+    font-size: 13px;
+  }
+  html[data-shell] header .studio-modes > a::before {
+    content: '';
+    width: 30px;
+    height: 30px;
+    background: currentColor;
+    mask: var(--icon) center / contain no-repeat;
+  }
+  html[data-shell] #mode-set {
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2 4 5v7c0 5 3.4 8.4 8 10 4.6-1.6 8-5 8-10V5zm0 4 4 1.5V12c0 3-1.6 5-4 6.200z'/%3E%3C/svg%3E");
+  }
+  html[data-shell] #mode-cosmetics {
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 3h12l4 6-10 12L2 9zm1.2 2L5 8h4l1.500-3zm6.300 0L15 8h4l-2.200-3zM6 10l4.500 6L9 10zm5 0 1 7 1-7zm4 0-1.500 6 4.500-6z'/%3E%3C/svg%3E");
+  }
+  html[data-shell] #mode-weather {
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 15a5 5 0 0 1-.6-10A6.500 6.500 0 0 1 18.800 7 4 4 0 0 1 18 15zm0 2h2l-1.500 4h-2zm5 0h2l-1.500 4h-2zm5 0h2l-1.500 4h-2z'/%3E%3C/svg%3E");
+  }
+  html[data-shell] header .header-actions {
+    margin: auto 0 0;
+    flex-direction: column;
+    gap: 8px;
+  }
+  html[data-shell] header .header-actions > * {
+    width: 100% !important;
+    max-width: none;
+  }
+  html[data-shell] header .header-telegram span {
+    display: none;
+  }
+  html[data-shell] header #language {
+    padding: 0 4px;
+    font-size: 11px;
+  }
+
+  /* Page area */
+  html[data-shell][data-shared-basket='true'] body > main {
+    display: block;
+    width: auto;
+    margin: 0 0 0 var(--rail);
+    padding: 20px 24px calc(var(--dock) + 24px);
+  }
+
+  /* Cart dock */
+  html[data-shell] .shared-basket.shared-basket {
+    position: fixed;
+    inset: auto 0 0 var(--rail);
+    z-index: 7;
+    width: auto;
+    height: var(--dock);
+    max-height: none;
+    margin: 0;
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    overflow: visible;
+    border: 0;
+    border-top: 2px solid var(--select);
+    border-radius: 0;
+    background: color-mix(in srgb, var(--well) 94%, transparent);
+    box-shadow: 0 -14px 40px #0007;
+  }
+  html[data-shell] .shared-basket h2 {
+    font-size: 24px;
+  }
+  html[data-shell] .shared-basket-list {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    color: var(--muted);
+  }
+  html[data-shell] .shared-basket-list > * {
+    flex: 0 0 auto;
+    max-width: 300px;
+    margin: 0;
+  }
+  html[data-shell] .shared-basket-list .basket-group[open] {
+    position: fixed;
+    bottom: calc(var(--dock) + 8px);
+    width: 300px;
+    max-height: 60vh;
+    overflow: auto;
+  }
+  html[data-shell] .shared-basket > label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    white-space: nowrap;
+  }
+  html[data-shell] .shared-basket > label select {
+    width: 150px;
+  }
+  html[data-shell] .shared-basket > .primary {
+    min-width: 240px;
+    min-height: 60px;
+    font-size: 22px;
+  }
+  html[data-shell] .shared-basket > p:empty {
+    display: none;
+  }
+  html[data-shell] .shared-basket > p {
+    position: absolute;
+    right: 24px;
+    bottom: calc(var(--dock) + 8px);
+    max-width: 420px;
+    margin: 0;
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+  html[data-shell] .saved-fold {
+    position: relative;
+  }
+  html[data-shell] .saved-fold > summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  html[data-shell] .saved-fold > summary::after {
+    content: ' ▴';
+  }
+  html[data-shell] .saved-fold > .saved-builds {
+    position: absolute;
+    bottom: calc(100% + 18px);
+    left: 0;
+    width: 290px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: 0 20px 60px #000a;
+  }
+
+  /* Choosing a hero: a wall of portraits */
+  html[data-shell] body main #set-studio .set-workspace.choosing-hero {
+    display: block;
+  }
+  html[data-shell] body main #set-studio .set-workspace.choosing-hero > :not(.controls) {
+    display: none;
+  }
+  html[data-shell] body main #set-studio .set-workspace.choosing-hero > .controls {
+    max-height: none;
+    overflow: visible;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  html[data-shell] .choosing-hero .controls > label {
+    font: 700 46px/1.1 var(--display);
+    color: var(--text);
+    margin: 0 0 8px;
+  }
+  html[data-shell] .choosing-hero .hero-picker-search {
+    max-width: 520px;
+    font-size: 17px;
+    padding: 16px 18px;
+  }
+  html[data-shell] .choosing-hero .hero-cards {
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 8px;
+    max-height: none;
+    overflow: visible;
+  }
+  html[data-shell] .choosing-hero .hero-card {
+    position: relative;
+    padding: 0;
+    border: 0;
+    aspect-ratio: 16 / 11;
+  }
+  html[data-shell] .choosing-hero .hero-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.18s;
+  }
+  html[data-shell] .choosing-hero .hero-card:hover img {
+    transform: scale(1.08);
+  }
+  html[data-shell] .choosing-hero .hero-card > span {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 24px 10px 8px;
+    background: linear-gradient(transparent, #040a14 75%);
+    font: 600 16px/1.2 var(--display);
+    text-align: left;
+  }
+
+  /* Building a set: slots on the left, the hero fills the rest, abilities under the hero like in game */
+  html[data-shell] body main #set-studio .set-workspace.set-workspace:not(.choosing-hero) {
+    display: grid;
+    grid-template-columns: 372px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 0 20px;
+    height: calc(100dvh - var(--dock) - 44px);
+    min-height: 520px;
+  }
+  html[data-shell] body main #set-studio .set-workspace:not(.choosing-hero) > .controls {
+    grid-area: 1 / 1 / 3 / 2;
+    max-height: none;
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 8px 0 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  html[data-shell] body main #set-studio .set-workspace:not(.choosing-hero) > .preview {
+    grid-area: 1 / 2 / 2 / 3;
+    position: relative;
+    height: 100%;
+    min-height: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+  }
+  html[data-shell][data-shared-basket='true'] body main #set-studio .set-workspace.set-workspace:not(.choosing-hero) > #set-arcana-icons#set-arcana-icons {
+    grid-area: 2 / 2 / 3 / 3;
+    display: flex !important;
+    flex-flow: row nowrap;
+    justify-content: center;
+    gap: 8px;
+    max-height: none;
+    width: auto;
+    overflow-x: auto;
+    padding: 8px 0 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  html[data-shell] #set-arcana-icons > h3 {
+    display: none;
+  }
+  html[data-shell] body #set-arcana-icons > .ability-icon-row.ability-icon-row {
+    flex: 0 1 112px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 6px;
+    width: auto;
+    margin: 0;
+    padding: 8px 6px;
+    text-align: center;
+  }
+  html[data-shell] #set-arcana-icons .ability-image {
+    width: 56px;
+    height: 56px;
+  }
+  html[data-shell] #set-arcana-icons .ability-row-arrow {
+    display: none;
+  }
+  html[data-shell] #set-arcana-icons b {
+    font-size: 11px;
+  }
+  html[data-shell] .set-workspace:not(.choosing-hero) .preview-top {
+    position: absolute;
+    inset: 0 0 auto;
+    z-index: 2;
+    padding: 4px 8px;
+    pointer-events: none;
+  }
+  html[data-shell] .set-workspace:not(.choosing-hero) .preview-top h2 {
+    margin: 0;
+    font: 700 clamp(40px, 4.4vw, 72px) / 1 var(--display);
+    text-shadow: 0 4px 30px #000c;
+  }
+  html[data-shell] .set-workspace .preview-top .badge {
+    display: none;
+  }
+  html[data-shell] .set-workspace:not(.choosing-hero) #set-stage {
+    flex: 1;
+    min-height: 0;
+    background: radial-gradient(ellipse 55% 30% at 50% 78%, #8fd3ff2e, transparent 70%);
+  }
+  html[data-shell] .set-workspace:not(.choosing-hero) .preview-bottom {
+    padding: 6px 0;
+    border: 0;
+    background: none;
+  }
+
+  /* Slots as rows */
+  html[data-shell] body main .set-workspace .set-slots.set-slots {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  html[data-shell] body .set-slot-wrap {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 8px;
+    flex-shrink: 0;
+    border: 0;
+    border-left: 3px solid var(--border);
+    background: var(--surface);
+  }
+  html[data-shell] body .set-slot-wrap:hover,
+  html[data-shell] body .set-slot-wrap:has(details[open]) {
+    border-left-color: var(--select);
+  }
+  html[data-shell] body .set-slot-wrap > .set-slot {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    min-height: 0;
+    padding: 8px;
+    text-align: left;
+  }
+  html[data-shell] body .set-slot-wrap .set-thumb {
+    width: 112px;
+    height: 74px;
+    flex: 0 0 112px;
+  }
+  html[data-shell] body .set-slot-wrap .set-slot span {
+    width: auto;
+    flex: 1;
+  }
+  html[data-shell] body .set-slot-wrap .set-slot b {
+    font-size: 18px;
+  }
+  html[data-shell] body .set-slot-wrap .tester-recolor-button {
+    width: auto;
+    margin: 0 0 8px 8px;
+  }
+  html[data-shell] body .set-slot-wrap details {
+    padding: 0 8px 8px 0;
+  }
+  html[data-shell] body .set-slot-wrap details[open] {
+    grid-column: 1 / -1;
+    padding-left: 8px;
+  }
+
+  /* Cosmetics and weather: categories on top, large tiles */
+  html[data-shell] body main .cosmetics-layout.cosmetics-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    padding: 0;
+  }
+  html[data-shell] body main .cosmetics-layout > .cosmetics-categories,
+  html[data-shell] body main .cosmetics-layout > .cosmetics-browser {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+  }
+  html[data-shell] .cosmetics-categories {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  html[data-shell] .cosmetics-categories button.secondary {
+    padding: 10px 16px;
+    border: 1px solid var(--border);
+    border-radius: 0;
+  }
+  html[data-shell] .cosmetics-categories button[aria-pressed='true'] {
+    border-color: var(--select);
+    background: var(--select);
+    color: #08131f;
+    box-shadow: none;
+  }
+  html[data-shell] .cosmetics-browser h2 {
+    margin: 6px 0 12px;
+    font-size: 46px;
+    line-height: 1.1;
+  }
+  html[data-shell] .cosmetics-browser > input {
+    max-width: 520px;
+    font-size: 16px;
+  }
+  html[data-shell] .cosmetics-grid {
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 14px;
+  }
+  html[data-shell] .cosmetic-card {
+    padding: 0 0 12px;
+    border: 0;
+    background: var(--surface);
+  }
+  html[data-shell] .cosmetic-card img {
+    height: 172px;
+    object-fit: cover;
+    border-radius: 0;
+  }
+  html[data-shell] .cosmetic-card > :not(img) {
+    margin-inline: 12px;
+  }
+  html[data-shell] .cosmetic-card b {
+    min-height: 0;
+    font-size: 19px;
+  }
+  html[data-shell] .cosmetic-card > .cosmetic-source {
+    width: auto;
+  }
+
+  /* Weather: the nine orbs are the page */
+  html[data-shell][data-studio-page='weather'] .cosmetics-categories,
+  html[data-shell] #mode-weather[aria-pressed='true'] ~ * .cosmetics-categories {
+    display: none;
+  }
+  html[data-shell][data-studio-page='weather'] .cosmetics-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  html[data-shell][data-studio-page='weather'] .cosmetic-card {
+    clip-path: none;
+    background: none;
+    text-align: center;
+  }
+  html[data-shell][data-studio-page='weather'] .cosmetic-card img {
+    height: 200px !important;
+    object-fit: contain !important;
+    background: none;
+    transition: transform 0.18s;
+  }
+  html[data-shell][data-studio-page='weather'] .cosmetic-card:hover img {
+    transform: translateY(-8px) scale(1.04);
+  }
+  html[data-shell][data-studio-page='weather'] .cosmetic-card b {
+    font-size: 24px;
+  }
+}
+@media (min-width: 1100px) and (max-width: 1400px) {
+  html[data-shell][data-studio-page='weather'] .cosmetics-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  html[data-shell] .shared-basket h2,
+  html[data-shell] .shared-basket > label {
+    font-size: 0;
+  }
+  html[data-shell] .shared-basket > .primary {
+    min-width: 170px;
+  }
+}
+
+/* Soft layer: pictures and names sit on the sky, not in boxes. */
+.brand-s {
+  fill: var(--text);
+}
+html[data-shell] .primary,
+html[data-shell] .secondary,
+html[data-shell] select,
+html[data-shell] input[type='search'],
+html[data-shell] .saved-fold > summary {
+  border-radius: 10px;
+}
+html[data-shell] .secondary {
+  border-color: transparent;
+  background: #ffffff0f;
+}
+html[data-shell] .secondary:hover:not(:disabled) {
+  border-color: transparent;
+  background: #ffffff1f;
+}
+html[data-shell] input[type='search'],
+html[data-shell] select {
+  border-color: transparent;
+  background-color: #0000003d;
+}
+html[data-shell] input[type='search'] {
+  padding-inline: 22px;
+}
+
+/* Cards lose the box */
+html[data-shell] body .cosmetic-card,
+html[data-shell] body .hero-card,
+html[data-shell] body .weather-map-card {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+html[data-shell] body .cosmetic-card img {
+  border-radius: 26px;
+}
+html[data-shell] body .cosmetic-card b {
+  text-align: center;
+}
+html[data-shell] body .cosmetic-card > button {
+  align-self: center;
+  min-width: 130px;
+}
+html[data-shell] .cosmetic-card > .cosmetic-source {
+  align-self: center;
+  border: 0;
+  background: none;
+}
+html[data-shell] .cosmetic-source i {
+  display: none;
+}
+html[data-shell] .source-banner {
+  width: max-content;
+  max-width: 100%;
+  margin: 28px auto 0;
+  border: 0;
+  border-radius: 10px;
+  padding: 12px 26px;
+  background: #ffffff0a;
+}
+html[data-shell] body .cosmetics-categories button.secondary {
+  border: 0;
+  border-radius: 10px;
+  background: none;
+}
+html[data-shell] body .cosmetics-categories button.secondary:hover {
+  background: #ffffff14;
+}
+html[data-shell] body .cosmetics-categories button[aria-pressed='true'] {
+  background: var(--select);
+}
+html[data-shell] .cosmetics-courier-effects {
+  border: 0;
+  border-radius: 22px;
+  background: #ffffff0a;
+}
+
+/* Weather: real round spheres */
+html[data-shell][data-studio-page='weather'] body .cosmetic-card img {
+  align-self: center;
+  width: 196px !important;
+  height: 196px !important;
+  min-height: 0;
+  object-fit: cover !important;
+  border-radius: 50%;
+  box-shadow: 0 22px 40px -12px #000a;
+}
+
+@media (min-width: 1100px) {
+  html[data-shell] body > header {
+    border: 0;
+    background: linear-gradient(90deg, #050c1acc, #050c1a00);
+  }
+  html[data-shell] header .studio-modes > a.secondary {
+    border-radius: 28px;
+    background: none;
+  }
+  html[data-shell] header .studio-modes > a[aria-pressed='true'] {
+    background: var(--select);
+  }
+  html[data-shell] header .header-actions > * {
+    border: 0 !important;
+    border-radius: 10px !important;
+    background-color: #ffffff0d;
+  }
+
+  /* The cart floats as one rounded bar */
+  html[data-shell] .shared-basket.shared-basket {
+    inset: auto 24px 14px calc(var(--rail) + 24px);
+    height: calc(var(--dock) - 14px);
+    padding: 10px 12px 10px 20px;
+    border: 0;
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 18px 44px #0008;
+  }
+  html[data-shell] body .shared-basket > .primary {
+    min-height: 58px;
+    border-radius: 10px;
+  }
+  html[data-shell] .saved-fold > summary {
+    border: 0;
+    background: #ffffff0f;
+  }
+  html[data-shell] .saved-fold > .saved-builds,
+  html[data-shell] .shared-basket > p {
+    border: 0;
+    border-radius: 24px;
+  }
+
+  /* Heroes: soft portraits, no frames */
+  html[data-shell] body .choosing-hero .hero-card {
+    overflow: hidden;
+    border-radius: 24px;
+  }
+  html[data-shell] body .choosing-hero .hero-card > span {
+    text-align: center;
+  }
+
+  /* Slots: a list, with the picked one lifting out */
+  html[data-shell] body .set-slot-wrap,
+  html[data-shell] body .set-slot-wrap:hover,
+  html[data-shell] body .set-slot-wrap:has(details[open]) {
+    border: 0;
+    border-radius: 28px;
+    background: none;
+  }
+  html[data-shell] body .set-slot-wrap:hover,
+  html[data-shell] body .set-slot-wrap:has(details[open]) {
+    background: #ffffff0b;
+  }
+  html[data-shell] body .set-slot-wrap .set-thumb {
+    width: 74px;
+    height: 74px;
+    flex: 0 0 74px;
+    border-radius: 50%;
+    background: #00000047;
+  }
+  html[data-shell] body .set-slot-wrap .set-thumb img {
+    object-fit: cover;
+  }
+  html[data-shell] body .set-slot-wrap summary {
+    border: 0;
+    border-radius: 10px;
+    background: #ffffff0f;
+  }
+  html[data-shell] body .set-slot-wrap .tester-recolor-button {
+    border: 0 !important;
+  }
+  html[data-shell] body .set-workspace .controls > :not(.set-slots) .secondary:not(.set-back) {
+    border-radius: 28px;
+  }
+  html[data-shell] body #set-kinetic-priorities,
+  html[data-shell] body #set-stance,
+  html[data-shell] body #set-immortals,
+  html[data-shell] body .controls div:has(> .secondary:only-child) {
+    border: 0;
+    padding-inline: 0;
+  }
+  html[data-shell] body .effect-choice {
+    border-radius: 10px;
+    padding-inline: 14px;
+  }
+
+  /* Abilities: round, like skills */
+  html[data-shell] body #set-arcana-icons > .ability-icon-row.ability-icon-row {
+    flex-basis: 96px;
+    border: 0;
+    background: none;
+  }
+  html[data-shell] body #set-arcana-icons .ability-image,
+  html[data-shell] body #set-arcana-icons .ability-image img {
+    width: 62px;
+    height: 62px;
+    border-radius: 50%;
+  }
+  html[data-shell] body #set-arcana-icons > .ability-icon-row:hover:not(:disabled) .ability-image {
+    box-shadow: 0 0 0 3px var(--select);
+  }
+}
+
+/* Slot list: one row per slot, picture left, name and two equal actions beside it */
+@media (min-width: 1100px) {
+  html[data-shell] body main .set-workspace .set-slots.set-slots {
+    gap: 2px;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap {
+    display: grid;
+    grid-template-columns: 84px max-content max-content minmax(0, 1fr);
+    grid-template-rows: 46px 38px;
+    column-gap: 6px;
+    padding: 8px;
+    border: 0;
+    border-radius: 14px;
+    overflow: visible;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap:has(details[open]) {
+    grid-template-rows: 46px 38px auto;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > button.set-slot {
+    grid-area: 1 / 1 / 3 / -1;
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    column-gap: 14px;
+    align-content: start;
+    align-items: start;
+    min-height: 0;
+    height: 84px;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    box-shadow: none;
+    text-align: left;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > button.set-slot > .set-thumb {
+    width: 84px;
+    height: 84px;
+    border-radius: 12px;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > button.set-slot > span {
+    width: auto;
+    min-width: 0;
+    padding-top: 2px;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > button.set-slot b {
+    font-size: 17px;
+    line-height: 20px;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > button.set-slot small {
+    display: block;
+    min-height: 0;
+    margin-top: 2px;
+    line-height: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Both actions: same height, same shape, on the second line next to the picture */
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > .tester-recolor-button,
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > details > summary {
+    box-sizing: border-box;
+    height: 30px;
+    min-height: 30px;
+    width: auto;
+    margin: 0;
+    padding: 0 12px !important;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 0 !important;
+    border-radius: 8px;
+    background: #ffffff12;
+    color: var(--text) !important;
+    font-size: 12px !important;
+    line-height: 30px;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > .tester-recolor-button:hover,
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > details > summary:hover {
+    background: #ffffff24;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > .tester-recolor-button {
+    grid-area: 2 / 2;
+    align-self: end;
+    margin-left: 8px;
+    z-index: 1;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > details {
+    grid-area: 2 / 3;
+    align-self: end;
+    padding: 0;
+    z-index: 1;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > details[open] {
+    grid-area: 3 / 1 / 4 / -1;
+    padding-top: 10px;
+  }
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > details[open] > summary {
+    display: flex;
+    justify-content: space-between;
+    background: color-mix(in srgb, var(--select) 22%, transparent);
+  }
+  html[data-shell] body .effect-choice {
+    border-radius: 8px;
+    padding-inline: 10px;
+  }
+  /* The set chooser and the buttons above the list share the same shape */
+  html[data-shell][data-shell] body .set-workspace .controls .set-preset-trigger {
+    border-radius: 14px;
+    background: #ffffff0b;
+    padding: 8px;
+  }
+  html[data-shell] body #set-kinetic-priorities > button,
+  html[data-shell] body .set-workspace .controls > :not(.set-slots) .secondary:not(.set-back) {
+    border-radius: 10px;
+  }
+}
+
+@media (min-width: 1100px) {
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > .tester-recolor-button,
+  html[data-shell][data-shell] body main .set-slots .set-slot-wrap > details:not([open]) {
+    align-self: start;
+    margin-top: 4px;
+    margin-bottom: 0;
+    height: 30px;
+  }
+}
+
+/* Hero names sit under the portrait: long names can never run into the Persona badge */
+@media (min-width: 1100px) {
+  html[data-shell][data-shell] body main .choosing-hero .hero-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 6px;
+    aspect-ratio: auto;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+    border-radius: 14px;
+  }
+  html[data-shell][data-shell] body main .choosing-hero .hero-card img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    border-radius: 14px;
+  }
+  html[data-shell][data-shell] body main .choosing-hero .hero-card > span {
+    position: static;
+    padding: 0 4px 4px;
+    background: none;
+    font-size: 14px;
+    line-height: 1.25;
+    text-align: center;
+  }
+  html[data-shell][data-shell] body main .choosing-hero .hero-card:hover img {
+    transform: none;
+    box-shadow: 0 0 0 3px var(--select);
+  }
+  html[data-shell][data-shell] body main .choosing-hero .persona-badge {
+    top: 6px;
+    right: 6px;
+  }
+}
+
+/* The chosen ward or courier gets its own panel on the right; the grid shows which one it is */
+html[data-shell] body .cosmetic-card.selected img {
+  box-shadow: 0 0 0 3px var(--action);
+}
+html[data-shell] body .cosmetic-card.selected b {
+  color: var(--action);
+}
+html[data-shell] .effects-item {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: 100%;
+}
+html[data-shell] .effects-item img {
+  width: 100%;
+  height: 170px;
+  object-fit: contain;
+  border-radius: 14px;
+  background: #00000038;
+}
+html[data-shell] .effects-item b {
+  font: 600 20px/1.25 var(--display);
+  text-align: center;
+}
+html[data-shell] .effects-item button {
+  min-width: 120px;
+}
+@media (min-width: 1100px) {
+  html[data-shell] body main .cosmetics-browser:has(> .cosmetics-courier-effects:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 312px;
+    grid-template-rows: auto auto auto 1fr;
+    column-gap: 22px;
+    align-items: start;
+  }
+  html[data-shell] body main .cosmetics-browser:has(> .cosmetics-courier-effects:not([hidden])) > * {
+    grid-column: 1;
+  }
+  html[data-shell] body main .cosmetics-browser:has(> .cosmetics-courier-effects:not([hidden])) > .cosmetics-courier-effects {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    position: sticky;
+    top: 20px;
+    box-sizing: border-box;
+    max-height: calc(100dvh - var(--dock) - 40px);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 8px;
+    margin: 0;
+    padding: 16px;
+    border: 0;
+    border-radius: 18px;
+    background: var(--surface);
+  }
+  html[data-shell] .cosmetics-courier-effects:not([hidden]) > * {
+    flex: none;
+  }
+  html[data-shell] .cosmetics-courier-effects:not([hidden]) > b {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  html[data-shell] .cosmetics-courier-effects:not([hidden]) .effect-choice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 10px;
+  }
+  html[data-shell] .cosmetics-courier-effects:not([hidden]) > label {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 6px 0 0;
+    padding: 0 12px;
+  }
+  html[data-shell] .cosmetics-courier-effects:not([hidden]) :is(.custom-color-button, input[type='color']) {
+    width: 100%;
+  }
+  html[data-shell] body main .cosmetics-browser:has(> .cosmetics-courier-effects:not([hidden])) .cosmetics-grid {
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  }
+}
+
+@media (min-width: 1100px) {
+  html[data-shell] body main .cosmetics-courier-effects:not([hidden]) {
+    min-height: 420px;
+  }
+  html[data-shell] .cosmetics-courier-effects > .ethereal-search {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 9px 14px;
+  }
+  html[data-shell] .cosmetics-courier-effects > .effect-choice[hidden] {
+    display: none !important;
+  }
+}
+
+/* Short categories must start right under the tabs: spare height stays at the bottom */
+@media (min-width: 1100px) {
+  html[data-shell][data-shell] body main .cosmetics-layout.cosmetics-layout {
+    min-height: 0;
+    height: auto;
+    align-content: start;
+    align-items: start;
+    grid-auto-rows: max-content;
+  }
+}
+
+/* Arcana adds captions and hero icons to the ability bar: everything stays on one line */
+@media (min-width: 1100px) {
+  html[data-shell][data-shell] body main #set-arcana-icons#set-arcana-icons {
+    align-items: flex-start;
+    justify-content: safe center;
+  }
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-icon-row.ability-icon-row {
+    flex: 0 0 92px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    height: auto;
+    min-height: 0;
+    width: 92px;
+    margin: 0;
+    padding: 6px 4px;
+    border: 0;
+    background: none;
+    clip-path: none;
+    text-align: center;
+  }
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-icon-row > span:nth-child(2) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-icon-row b,
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-icon-row small {
+    display: block;
+    height: auto;
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-icon-row small {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 9px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-hero-icons {
+    flex: none;
+    display: flex;
+    gap: 8px;
+    margin: 0;
+    padding: 0 0 0 12px;
+    border: 0;
+    border-left: 1px solid var(--border);
+  }
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-hero-icons .ability-image,
+  html[data-shell][data-shell] body main #set-arcana-icons .ability-hero-icons .ability-image img {
+    width: 62px;
+    height: 62px;
+    object-fit: cover;
+  }
+}
+
+/* Drop-down lists: solid dark, readable options */
+html[data-shell][data-shell] select {
+  background-color: var(--well);
+  color: var(--text);
+  color-scheme: dark;
+}
+html[data-shell][data-shell] select option,
+html[data-shell][data-shell] select optgroup {
+  background-color: #12233f;
+  color: #eaf5ff;
+}
+html[data-shell][data-shell] select option:checked {
+  background-color: #2a5b8a;
+  color: #ffffff;
+}
+
+/* Cart: one button on the dock, the full list opens above it; nothing on the dock moves */
+@media (min-width: 1100px) {
+  html[data-shell] .cart-fold {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+  }
+  html[data-shell] .cart-fold > summary {
+    list-style: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 14px;
+    max-width: 100%;
+    padding: 8px 16px;
+    border-radius: 12px;
+    background: #ffffff0f;
+  }
+  html[data-shell] .cart-fold > summary::-webkit-details-marker {
+    display: none;
+  }
+  html[data-shell] .cart-fold > summary:hover {
+    background: #ffffff1c;
+  }
+  html[data-shell] .cart-title {
+    font: 600 18px/1 var(--display);
+    white-space: nowrap;
+  }
+  html[data-shell] .cart-thumbs {
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+  }
+  html[data-shell] .cart-thumbs img {
+    width: 44px;
+    height: 34px;
+    flex: none;
+    margin-right: 6px;
+    object-fit: cover;
+    border-radius: 6px;
+  }
+  html[data-shell] .cart-fold > summary::after {
+    content: '▴';
+    color: var(--muted);
+  }
+  html[data-shell] .cart-fold[open] > summary::after {
+    content: '▾';
+  }
+  html[data-shell][data-shell] .shared-basket .cart-fold > .shared-basket-list {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 20px);
+    display: block;
+    width: 420px;
+    height: auto;
+    max-height: min(60dvh, 560px);
+    padding: 12px;
+    overflow: auto;
+    border-radius: 16px;
+    background: var(--surface);
+    box-shadow: 0 24px 70px #000b;
+    color: var(--text);
+  }
+  html[data-shell][data-shell] .shared-basket .cart-fold > .shared-basket-list > * {
+    max-width: none;
+    margin: 0 0 8px;
+  }
+  html[data-shell][data-shell] .shared-basket .cart-fold .basket-group[open] {
+    position: static;
+    width: auto;
+    max-height: none;
+  }
+}
+
+.effect-tint {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0 0 26px;
+  box-sizing: border-box;
+}
+.effect-tint button {
+  padding: 5px 12px;
+  font-size: 11px;
+}
+html[data-shell][data-shell] body .cosmetics-courier-effects:not([hidden]) .effect-choice {
+  flex-wrap: wrap;
+}
+
+/* Cart panel: a plain list. Hero heading, then each thing with its picture and a cross */
+@media (min-width: 1100px) {
+  html[data-shell][data-shell] .shared-basket .cart-fold > .shared-basket-list {
+    padding: 6px 0;
+  }
+  html[data-shell][data-shell] .cart-fold .basket-group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+  html[data-shell][data-shell] .cart-fold .basket-group + .basket-group {
+    border-top: 1px solid var(--border);
+    margin-top: 6px;
+    padding-top: 6px;
+  }
+  html[data-shell][data-shell] .cart-fold .basket-group > summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 16px 6px;
+    font: 600 15px/1.2 var(--display);
+    color: var(--select);
+    list-style: none;
+  }
+  html[data-shell][data-shell] .cart-fold .basket-group > summary::-webkit-details-marker,
+  html[data-shell][data-shell] .cart-fold .basket-group > summary::after,
+  html[data-shell][data-shell] .cart-fold .basket-count {
+    display: none;
+  }
+  html[data-shell][data-shell] .cart-fold .basket-group > summary img {
+    width: 64px;
+    height: 36px;
+    flex: none;
+    object-fit: cover;
+    border-radius: 8px;
+  }
+  html[data-shell][data-shell] .cart-fold .basket-group-items {
+    padding: 0;
+    border: 0;
+  }
+  html[data-shell][data-shell] .cart-fold .shared-basket-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 12px 6px 16px;
+    border: 0;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  html[data-shell][data-shell] .cart-fold .shared-basket-item:hover {
+    background: #ffffff0d;
+  }
+  html[data-shell][data-shell] .cart-fold .shared-basket-item > img {
+    width: 64px;
+    height: 44px;
+    flex: none;
+    object-fit: cover;
+    border-radius: 8px;
+    background: var(--well);
+  }
+  html[data-shell][data-shell] .cart-fold .shared-basket-item > button {
+    width: 30px;
+    height: 30px;
+    flex: none;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font-size: 18px;
+  }
+  html[data-shell][data-shell] .cart-fold .shared-basket-item > button:hover {
+    background: #ff6b6b2e;
+    color: #ff9c9c;
+  }
+}

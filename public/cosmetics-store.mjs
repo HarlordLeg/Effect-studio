@@ -14,6 +14,7 @@ export function selectedCosmetics() {
     styleId: row.styleId ?? '0',
     effectIds: [...(row.effectIds ?? [])],
     courierColor: row.courierColor ? [...row.courierColor] : null,
+    ...(Object.keys(row.effectColors ?? {}).length ? { effectColors: { ...row.effectColors } } : {}),
     color: row.color ? [...row.color] : null
   }));
 }

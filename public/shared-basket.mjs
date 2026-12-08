@@ -121,7 +121,7 @@ export function initSharedBasket(catalog, { api, token, resourceUrl = url => url
         badge = document.createElement('span'),
         body = document.createElement('div');
       details.className = 'basket-group';
-      details.open = expanded.get(key) ?? false;
+      details.open = expanded.get(key) ?? true;
       details.ontoggle = () => expanded.set(key, details.open);
       label.textContent = name;
       badge.className = 'basket-count';
@@ -139,6 +139,12 @@ export function initSharedBasket(catalog, { api, token, resourceUrl = url => url
       details.append(summary, body);
       list.append(details);
       return body;
+    }
+    function itemIcon(heroId, itemId) {
+      if (!itemId) return null;
+      const query = new URLSearchParams({ heroId, itemId });
+      if (token) query.set('token', token);
+      return '/api/item-icon?' + query;
     }
     function line(parent, text, remove, src) {
       const row = document.createElement('div'),
@@ -179,7 +185,8 @@ export function initSharedBasket(catalog, { api, token, resourceUrl = url => url
           body,
           (row.arcana ? 'Аркана' : row.stanceId ? 'Кинетический самоцвет' : (item?.name ?? row.slot)) +
             (effects.length ? ' · ' + effects.join(', ') : ''),
-          () => removeBasketRow(entry)
+          () => removeBasketRow(entry),
+          itemIcon(id, row.itemId)
         );
       }
     }
