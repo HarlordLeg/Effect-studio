@@ -1,4 +1,5 @@
 import { testerRecolorRoute } from './lib/tester/recolor.mjs';
+import { startTerrainSync } from './lib/terrain-sync.mjs';
 import { productionBuilderConfig } from './lib/production-builder.mjs';
 import { createTesterPortal } from './lib/tester/routes.mjs';
 import { createAdminSetBuilder, requiresMountedArchivePreview } from './lib/admin-unreleased-sets.mjs';
@@ -1085,7 +1086,9 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
   startServer()
-    .then(({ server, previews }) => {
+    .then(({ server, builder, previews }) => {
+      // Only the real server process: tests start the server without network access.
+      if (builder.config.terrainSync !== false) startTerrainSync(builder.root);
       for (const signal of ['SIGINT', 'SIGTERM'])
         process.once(signal, () => {
           previews.dispose();
