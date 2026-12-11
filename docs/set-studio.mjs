@@ -1284,6 +1284,7 @@ export function initSetStudio(
           }
           const details = document.createElement('details'),
             summary = document.createElement('summary');
+          details.name = 'set-slot-effects';
           summary.textContent =
             'Добавить эффект' + (slotEffects.get(slot)?.length ? ' · ' + slotEffects.get(slot).length : '');
           details.append(summary);

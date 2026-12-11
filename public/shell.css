@@ -724,7 +724,7 @@ html[data-shell][data-studio-page='weather'] body .cosmetic-card img {
     padding: 8px;
     border: 0;
     border-radius: 14px;
-    overflow: visible;
+    overflow: clip;
   }
   html[data-shell][data-shell] body main .set-slots .set-slot-wrap:has(details[open]) {
     grid-template-rows: 46px 38px auto;
@@ -1233,4 +1233,12 @@ html[data-shell][data-shell] body .cosmetics-courier-effects:not([hidden]) .effe
     background: #ff6b6b2e;
     color: #ff9c9c;
   }
+}
+
+/* Effect lists: a closed one is never painted, an open one cannot paint over its neighbours */
+html[data-shell] body .set-slot-wrap > details:not([open]) > .set-slot-effects {
+  display: none;
+}
+html[data-shell] body .set-slot-wrap .set-slot-effects {
+  contain: paint;
 }
