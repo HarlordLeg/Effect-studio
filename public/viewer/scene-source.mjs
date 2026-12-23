@@ -206,6 +206,11 @@ export class SceneSource {
       // The export may already hold the cutout in the base colour's alpha while the native flags are unset.
       if (!descriptor.alphaTest && m.alphaMode === 'MASK') descriptor.alphaTest = m.alphaCutoff ?? 0.5;
       if (m.alphaMode === 'BLEND') descriptor.translucent = true;
+      // Models drawn by particles carry no descriptor, only the game's own flags. Without them a wind
+      // swirl that should add light is drawn as a solid white sheet.
+      const flags = native?.descriptor ? null : m.extras?.vmat?.IntParams;
+      if (flags?.F_ADDITIVE_BLEND) descriptor.additive = true;
+      if (flags?.F_TRANSLUCENT) descriptor.translucent = true;
       if (descriptor.opacity && !descriptor.translucent && !descriptor.additive && !descriptor.alphaTest)
         descriptor.alphaTest = 0.5;
       if (materialStem(original) === 'arc_warden_base_additive') {

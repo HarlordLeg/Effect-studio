@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createViewerMetadataProvider } from '../public/viewer/metadata-provider.mjs';
 import { createModelMetadata } from '../public/viewer/model-metadata.mjs';
-import { applyParticleBinding } from '../public/viewer/scene-source.mjs';
+import { SceneSource, applyParticleBinding, writeGlb } from '../public/viewer/scene-source.mjs';
 
 const published = createModelMetadata(async url => ({ ok: true, json: async () => JSON.parse(await readFile(url)) }));
 const mask = 'models/items/juggernaut/arcana/juggernaut_arcana_mask.vmdl_c';
@@ -63,4 +63,29 @@ test('an arcana part published under a stock name takes the points of its own mo
   const result = await provider({ heroId: 'spectre', models: [head] });
   assert.equal(head.model, 'models/items/spectre/spectre_arcana/spectre_arcana_head.vmdl_c');
   assert.ok(result.models[head.model].attachments.attach_head_fx);
+});
+test('a model drawn by particles is blended by the flags of its own game material', () => {
+  const material = IntParams => ({
+    name: 'wind',
+    alphaMode: 'MASK',
+    pbrMetallicRoughness: { baseColorTexture: { index: 0 } },
+    extras: { vmat: { IntParams } }
+  });
+  const source = new SceneSource();
+  source.addGlb(
+    writeGlb({
+      json: {
+        asset: { version: '2.0' },
+        images: [{ uri: 'data:image/png;base64,AA==' }],
+        textures: [{ source: 0 }],
+        materials: [material({ F_ADDITIVE_BLEND: 1, F_ALPHA_TEST: 1 }), material({ F_TRANSLUCENT: 1 }), material({})]
+      },
+      bin: new Uint8Array()
+    }),
+    { key: 'fx', owner: 'fx', register: false }
+  );
+  const [swirl, glass, leaf] = Object.values(source.manifest.materials);
+  assert.equal(swirl.additive, true);
+  assert.equal(glass.translucent, true);
+  assert.ok(!leaf.additive && !leaf.translucent);
 });

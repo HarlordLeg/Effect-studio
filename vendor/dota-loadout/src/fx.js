@@ -1874,6 +1874,9 @@ class ModelRenderer {
     // The material the renderer draws the model in instead of its own (by name, as the build keys them).
     this.override = r.m_hOverrideMaterial ? r.m_hOverrideMaterial.split('/').pop().replace(/\.vmat$/, '') : null;
     this.rate = (r.m_flAnimationRate ?? 30) / 30; this.instances = new Map(); this.free = [];
+    // $ALPHA of the model's material may follow a field of its own: it cuts the wind of Windranger's arcana into
+    // thinning streaks (before the alpha test), while the particle's alpha stays whole.
+    this.alphaField = (r.m_MaterialVars || []).find((v) => v.m_strVariable === '$ALPHA')?.m_nVariableField ?? F.Alpha;
   }
   update(ps, s) {
     const alive = new Set();
@@ -1891,7 +1894,7 @@ class ModelRenderer {
         if (clip && clip !== inst.clip) { inst.mixer.stopAllAction(); inst.mixer.clipAction(clip).play(); inst.clip = clip; } inst.seqName = p.seqName; }
       // The particle's colour tints the model; its alpha fades those that blend (glows, glass).
       const [cr, cg, cb] = scaled(this.colorScale, p, s);
-      for (const mat of inst.materials) { mat.userData.studioParticleBaseColor??=mat.color.clone();mat.userData.studioParticleBaseOpacity??=mat.opacity;const base=mat.userData.studioParticleBaseColor;mat.color.setRGB(base.r*cr,base.g*cg,base.b*cb); if (mat.transparent) mat.opacity = mat.userData.studioParticleBaseOpacity*saturate(p.alpha); }
+      for (const mat of inst.materials) { mat.userData.studioParticleBaseColor??=mat.color.clone();mat.userData.studioParticleBaseOpacity??=mat.opacity;const base=mat.userData.studioParticleBaseColor;mat.color.setRGB(base.r*cr,base.g*cg,base.b*cb); if (mat.transparent) mat.opacity = mat.userData.studioParticleBaseOpacity*saturate(p.getS(this.alphaField)); }
       alive.add(p);
       // m_bOrientZ: the model's Z along the particle's normal, its rotations left aside (Invoker Kid's
       // loadout orbs stay in their row across the hero, whatever turn the point gives them)
