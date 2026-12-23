@@ -170,13 +170,13 @@ export class ModelPreview {
             pitch: this.viewer.view.pitch ?? 0
           }
         : null;
+      const backdrop = stage && new URL('./assets/backdrops/' + stage.key + '.webp', import.meta.url).href;
+      // Asked for while the scene is built, so the hero does not stand on an empty page first.
+      if (backdrop && this.stage && typeof Image === 'function') new Image().src = backdrop;
       const loaded = await this.viewer.load(source.source());
       if (!loaded || ticket !== this.generation) throw cancelled();
       this.source?.dispose();
-      if (this.stage)
-        this.stage.style.background = stage
-          ? `#000 url("${new URL('./assets/backdrops/' + stage.key + '.webp', import.meta.url).href}") center / cover`
-          : '';
+      if (this.stage) this.stage.style.background = backdrop ? `url("${backdrop}") center / cover` : '';
       this.source = source;
       this.heroId = manifest.heroId;
       this.signature = signature;
