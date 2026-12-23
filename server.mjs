@@ -42,6 +42,8 @@ import { Builder } from './lib/build.mjs';
 import { PreviewService, publicPreview, previewParticleBinding } from './lib/preview.mjs';
 import { WidgetAuth } from './lib/auth.mjs';
 import { requestAccess } from './lib/request-access.mjs';
+import { ClientLimits, clientAddress, requestKind } from './lib/client-limits.mjs';
+import { pipeFile, publicData, readJsonBody } from './lib/safe-response.mjs';
 import { AdminAuth, Statistics, selectionStatistics, vpkFilename } from './lib/admin.mjs';
 export const root = path.dirname(fileURLToPath(import.meta.url));
 const json = (res, code, data) => {
@@ -49,22 +51,13 @@ const json = (res, code, data) => {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': res.getHeader('Cache-Control') ?? 'no-store'
   });
-  res.end(JSON.stringify(data));
+  res.end(JSON.stringify(publicData(data)));
 };
 const ownServerOrigin = (host, config) =>
   config.publicBaseUrl && new URL(config.publicBaseUrl).host === host
     ? new URL(config.publicBaseUrl).origin
     : `http://${host}`;
-async function body(req, maxBytes = 16384) {
-  const chunks = [];
-  let bytes = 0;
-  for await (const chunk of req) {
-    bytes += chunk.length;
-    if (bytes > maxBytes) throw Error('Слишком большой запрос');
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-}
+const body = readJsonBody;
 function publicJob(job) {
   const { file, owner, _terrain, _attackVpk, ...result } = job;
   return result;
@@ -102,6 +95,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
   const editorProjects = new EditorProjectService(root),
     editorBuilds = new EditorBuildService(builder);
   const viewerMetadata = new ViewerMetadata(root, previews.config, builder.store, (...args) => previews.run(...args));
+  const limits = new ClientLimits(config.clientLimits);
   const tracking = new WeakMap(),
     downloadTickets = new DownloadTickets();
   const count = (key, context) => {
@@ -157,6 +151,15 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
       const { allowedHost, localAdmin } = requestAccess(req, config, expectedPort);
       if (!allowedHost)
         return json(res, 403, { error: 'Host не разрешён. Укажи publicBaseUrl для серверного режима.' });
+      // Local administration is not limited.
+      const client = localAdmin ? null : clientAddress(req);
+      try {
+        limits.take(client, requestKind(req.method, url.pathname));
+      } catch (error) {
+        // The site must be able to read the reason instead of a CORS failure.
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        throw error;
+      }
       const testerAccess = await testerPortal.route(req, res, url);
       if (testerAccess === true) return;
       if (testerAccess) {
@@ -222,7 +225,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
         if (url.pathname === '/api/admin/login' && req.method === 'POST') {
           const data = await body(req);
           try {
-            return json(res, 200, { token: await admin.login(data.username, data.password) });
+            return json(res, 200, { token: await admin.login(data.username, data.password, client ?? 'local') });
           } catch (e) {
             return json(res, 401, { error: e.message });
           }
@@ -318,13 +321,13 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             const file = path.join(job.directory, 'effect.json');
             if (!fs.existsSync(file)) return json(res, 404, { error: 'Effect unavailable' });
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            return fs.createReadStream(file).pipe(res);
+            return pipeFile(res, file);
           }
           const index = Number(adminPreview[3].slice(6)),
             file = job.partFiles?.[index];
           if (!file) return json(res, 404, { error: 'Scene part unavailable' });
           res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Cache-Control': 'no-store' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         }
         if (url.pathname === '/api/admin/notifications' && req.method === 'GET')
           return json(res, 200, notifications.feed());
@@ -381,7 +384,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
               'Cache-Control': 'no-store',
               'Referrer-Policy': 'no-referrer'
             });
-            return fs.createReadStream(file).pipe(res);
+            return pipeFile(res, file);
           } catch {
             return json(res, 404, { error: 'Cosmetic image unavailable' });
           }
@@ -407,7 +410,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             'Content-Disposition': `attachment; filename="${job.filename ?? vpkFilename()}"`,
             'Referrer-Policy': 'no-referrer'
           });
-          return fs.createReadStream(job.file).pipe(res);
+          return pipeFile(res, job.file);
         }
         if (url.pathname === '/api/admin/statistics' && req.method === 'GET')
           return json(res, 200, statistics.snapshot(Number(url.searchParams.get('days') ?? 0)));
@@ -475,6 +478,8 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
           });
         }
 
+        const recolorBuild = req.method === 'POST' && url.pathname === '/api/recolor/build';
+        if (recolorBuild) limits.checkBuilds(client);
         if (req.method === 'POST' && session)
           auth.consume(session, url.pathname === '/api/recolor/build' ? undefined : 'preview');
         if (url.pathname.startsWith('/api/recolor/editor/')) {
@@ -504,6 +509,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             res,
             url,
             context: { builder, editorBuilds },
+            onBuild: job => limits.trackBuild(client, job),
             owner,
             body,
             json,
@@ -553,7 +559,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
         try {
           const file = await techiesIconPreviews.get(options);
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Techies icon preview unavailable' });
         }
@@ -568,7 +574,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
         try {
           const file = await tbIconPreviews.get(options);
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Icon preview unavailable' });
         }
@@ -581,7 +587,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
         try {
           const file = await itemIcons.get({ model: item?.model ?? hero.model, imageInventory: set.imageInventory });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Set image unavailable' });
         }
@@ -594,7 +600,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             imageInventory: native?.imageInventory
           });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Arcana cart icon unavailable' });
         }
@@ -606,7 +612,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
         try {
           const file = await itemIcons.get(item);
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Inventory icon unavailable' });
         }
@@ -621,7 +627,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             ? await itemIcons.getTexture(texture, { model: hero.model })
             : await itemIcons.get({ model: hero.model, imageInventory: hero.personaInventoryImage });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Persona portrait unavailable' });
         }
@@ -641,7 +647,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             model: builder.catalog.heroes.find(h => h.id === id).model
           });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Arcana icon unavailable' });
         }
@@ -656,7 +662,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             model: builder.catalog.heroes.find(h => h.id === 'drow_ranger').model
           });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Drow icon unavailable' });
         }
@@ -670,7 +676,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
           if (!ability?.texture) throw new Error('Unknown ability');
           const file = await itemIcons.getTexture(ability.defaultTexture ?? ability.texture, { model: hero.model });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Ability icon unavailable' });
         }
@@ -683,7 +689,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
           const texture = url.searchParams.get('variant') === 'classic' ? entry.target : entry.source;
           const file = await itemIcons.getTexture(texture, { model: hero.model });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Immortal icon unavailable' });
         }
@@ -713,7 +719,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             imageInventory: style?.imageInventory ?? item.imageInventory
           });
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         } catch {
           return json(res, 404, { error: 'Cosmetic image unavailable' });
         }
@@ -761,8 +767,12 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
           });
         }
         vpkFilename(data.vpkNumber ?? 1);
+        limits.checkBuilds(client);
         if (session) auth.consume(session);
-        const job = builder.create(choices, owner, { vpkNumber: data.vpkNumber ?? 1, cosmetics });
+        const job = limits.trackBuild(
+          client,
+          builder.create(choices, owner, { vpkNumber: data.vpkNumber ?? 1, cosmetics })
+        );
         tracking.set(job, { selections: selectionStatistics(choices), source: session?.origin ?? 'local' });
         return json(res, 202, publicJob(job));
       }
@@ -921,7 +931,7 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
           res.once('finish', () => countModel(job));
           if (adminStudioOwner) return serveViewerModel(req, res, file);
           res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Cache-Control': 'no-store' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         }
         if (previewMatch[3] === 'diagnostics') {
           res.setHeader('Content-Disposition', 'attachment; filename=preview-diagnostics.json');
@@ -935,12 +945,12 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
             return json(res, 200, { ...packet, effects: bindViewerEffects(packet.effects ?? [], builder) });
           }
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          return fs.createReadStream(file).pipe(res);
+          return pipeFile(res, file);
         }
         const modelFile = previews.ensureModel(job);
         res.once('finish', () => countModel(job));
         res.writeHead(200, { 'Content-Type': 'model/gltf-binary', 'Cache-Control': 'no-store' });
-        return fs.createReadStream(modelFile).pipe(res);
+        return pipeFile(res, modelFile);
       }
       const match = url.pathname.match(/^\/api\/jobs\/([a-f0-9]{32})(\/download(?:-ticket)?)?$/);
       if (match) {
@@ -1061,15 +1071,20 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
           }[ext] ?? 'application/octet-stream';
       res.writeHead(200, { 'Content-Type': mime });
       if (req.method === 'HEAD') return res.end();
-      fs.createReadStream(file).pipe(res);
+      pipeFile(res, file);
     } catch (error) {
-      if (error.statusCode === 429) res.setHeader('Retry-After', String(error.retryAfter));
-      json(res, error.statusCode === 429 ? 429 : 400, {
+      if (res.headersSent) return res.destroy();
+      const busy = [429, 503].includes(error.statusCode);
+      if (busy) res.setHeader('Retry-After', String(error.retryAfter));
+      json(res, busy ? error.statusCode : 400, {
         error: error.message,
-        ...(error.statusCode === 429 ? { code: error.code, retryAfter: error.retryAfter } : {})
+        ...(busy ? { code: error.code, retryAfter: error.retryAfter } : {})
       });
     }
   });
+  // A connection that sends its headers byte by byte must not occupy the server.
+  server.headersTimeout = 20_000;
+  server.maxConnections = config.maxConnections ?? 2000;
   server.once('close', () => {
     testerPortal.dispose();
     previews.dispose();
@@ -1088,6 +1103,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   startServer()
     .then(({ server, builder, previews }) => {
       // Only the real server process: tests start the server without network access.
+      process.on('unhandledRejection', error => console.error('Unhandled: ' + (error?.stack ?? error)));
       if (builder.config.terrainSync !== false) startTerrainSync(builder.root);
       for (const signal of ['SIGINT', 'SIGTERM'])
         process.once(signal, () => {

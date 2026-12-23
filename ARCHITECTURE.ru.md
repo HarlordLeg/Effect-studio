@@ -68,7 +68,7 @@ Node вызывает их как отдельные процессы: пише�
 - `WidgetAuth` (`lib/auth.mjs`) — ключи сайтов и лимиты; `AdminAuth`, `Statistics` (`lib/admin.mjs`); `Notifications`;
 - портал тестеров (`lib/tester/routes.mjs`), сервисы редактора (`lib/editor/`), статический просмотрщик (`lib/static-viewer.mjs`).
 
-Каждый запрос сначала проходит `requestAccess` (`lib/request-access.mjs`): разрешены только локальный адрес и хост из `publicBaseUrl`. Дальше — портал тестеров, статический просмотрщик и маршруты.
+Каждый запрос сначала проходит `requestAccess` (`lib/request-access.mjs`): разрешены только локальный адрес и хост из `publicBaseUrl`. Затем `lib/client-limits.mjs` считает запросы каждого посетителя (`clientLimits` в `config.json`). Дальше — портал тестеров, статический просмотрщик и маршруты. У внешних программ общая очередь (`lib/process-gate.mjs`), файлы отдаёт `pipeFile`, а из текстов ошибок убираются пути к папкам (`lib/safe-response.mjs`).
 
 Основные маршруты:
 

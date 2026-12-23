@@ -1,0 +1,15 @@
+node_modules/
+output/
+cache/
+dist/
+config.json
+.env*
+data/session-secret
+data/site-keys.json
+data/admin-auth.json
+data/admin-auth.json.*
+data/statistics.json
+data/tester-whitelist.json
+data/tester-sessions.json
+data/editor-projects/
+data/*.tmp

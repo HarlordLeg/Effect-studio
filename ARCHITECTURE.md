@@ -68,7 +68,7 @@ On start it reads `config.json` (or `config.example.json` if there is none), app
 - `WidgetAuth` (`lib/auth.mjs`) — site keys and limits; `AdminAuth`, `Statistics` (`lib/admin.mjs`); `Notifications`;
 - the tester portal (`lib/tester/routes.mjs`), editor services (`lib/editor/`), the static viewer (`lib/static-viewer.mjs`).
 
-Every request first goes through `requestAccess` (`lib/request-access.mjs`): only the local address and the host from `publicBaseUrl` are allowed. Then come the tester portal, the static viewer and the routes.
+Every request first goes through `requestAccess` (`lib/request-access.mjs`): only the local address and the host from `publicBaseUrl` are allowed. Then `lib/client-limits.mjs` counts requests per visitor (`clientLimits` in `config.json`), then come the tester portal, the static viewer and the routes. Native programs share one queue (`lib/process-gate.mjs`), files are sent with `pipeFile`, and error texts lose folder paths (`lib/safe-response.mjs`).
 
 Main routes:
 
