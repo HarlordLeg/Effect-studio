@@ -1065,6 +1065,26 @@ html[data-shell][data-shell] select option:checked {
   color: #ffffff;
 }
 
+/* Cart on a phone: one row of small pictures under the title, not every picture at full size */
+@media (max-width: 1099px) {
+  html[data-shell] .cart-thumbs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  html[data-shell] .cart-thumbs:empty,
+  html[data-shell] .cart-fold[open] .cart-thumbs {
+    display: none;
+  }
+  html[data-shell] .cart-thumbs img {
+    width: 44px;
+    height: 34px;
+    object-fit: cover;
+    border-radius: 6px;
+  }
+}
+
 /* Cart: one button on the dock, the full list opens above it; nothing on the dock moves */
 @media (min-width: 1100px) {
   html[data-shell] .cart-fold {
