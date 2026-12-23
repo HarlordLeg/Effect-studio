@@ -1,4 +1,8 @@
 export const translations = {
+  'Сервер не отвечает. Проверьте соединение или включите VPN и повторите.':
+    'The server is not responding. Check your connection or turn on a VPN, then try again.',
+  'Сайт отвечает слишком долго. Проверьте соединение и обновите страницу.':
+    'The site is taking too long to respond. Check your connection and reload the page.',
   'ПЕРЕКРАСКА ПРЕДМЕТА': 'ITEM RECOLOR',
   'Закрыть перекраску': 'Close recolor editor',
   'Анимация каста': 'Cast animation',

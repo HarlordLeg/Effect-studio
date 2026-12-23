@@ -226,6 +226,10 @@ test('Monkey King Demon Trickster refits inherit the arcana style without changi
       r => r.item.id === item.id
     );
     assert.equal(row.item.model, refit + '_c');
-    assert.equal(row.item.nativeOverrides.skin, style);
+    assert.equal(
+      row.item.meshGroupName,
+      'arcana_@' + (style + 1) + '_#&mk_ti9_immortal_weapon' + (style ? '_style' + style : '')
+    );
+    assert.notEqual(row.item.nativeOverrides.skin, style || 1);
   }
 });

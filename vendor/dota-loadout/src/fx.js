@@ -4,6 +4,9 @@
 // game's own space (inches, Z up); the group that holds the meshes converts to glTF like Source 2
 // Viewer's exporter does (scale 0.0254, Z-up to Y-up).
 import * as THREE from 'three';
+import { resolveSpriteTextures } from './sprite-textures.js';
+import {blobAppearance} from './blob-appearance.js';
+import { calibrateCosmicFxRenderer } from './tinker-cosmic-fx-calibration.js';
 import {MarchingCubes} from 'three/addons/objects/MarchingCubes.js';
 
 // ParticleField
@@ -128,8 +131,7 @@ class Particle {
   initV(f) { return this.initial ? this.initial.getV(f) : this.getV(f); }
   snapshot() { const c = Object.assign(Object.create(Particle.prototype), this); c.pos = this.pos.clone(); c.prev = this.prev.clone(); c.color = this.color.clone(); c.normal = this.normal.clone(); c.rot = this.rot.clone(); c.rotSpeed = this.rotSpeed.clone(); c.hbo = this.hbo.clone(); c.initial = null; return c; }
 }
-function setMethod(p, f, value, method, current = false, dt = 0) {
-  const base = current ? p.getS(f) : p.initS(f);
+function setMethod(p, f, value, method, dt = 0) {
   switch (method) {
     case 'PARTICLE_SET_SCALE_INITIAL_VALUE': return p.initS(f) * value;
     case 'PARTICLE_SET_ADD_TO_INITIAL_VALUE': return p.initS(f) + value;
@@ -357,12 +359,19 @@ const INIT = {
   // blades) hold points in the space of the snapshot's control point, which here is the arm.
   // A snapshot's other attributes (its points' colours, radii, normals) go to the particle born on
   // that point: Bane's Origin of the Unmaking's tentacles are dark blue in theirs, not white.
+  // A snapshot the effect says is in a control point's own space (m_nLocalSpaceCP) goes there as the
+  // game puts it, and is not fitted to a bone: a weapon's glowing edge is in its CP 4, the
+  // weapon's attach_blade, and fitted to the hand's bone it hung beside the blade.
   C_INIT_InitFromCPSnapshot(d) {
     const cp = d.m_nControlPointNumber ?? 0, random = d.m_bRandom, attr = field(d.m_nAttributeToRead, F.Position), out = field(d.m_nAttributeToWrite, attr);
+    const localCP = Number.isInteger(d.m_nLocalSpaceCP) && d.m_nLocalSpaceCP >= 0 ? d.m_nLocalSpaceCP : -1;
     const key = { [F.Color]: 'color', [F.Radius]: 'radius', [F.Normal]: 'normal', [F.Alpha]: 'alpha' }[attr];
     return (p, s) => { const snap = s.snapshot(cp); if (!snap) return;
       if (attr !== F.Position) { const values = key && snap.data[key]; if (!values?.length) return; const v = values[p.snap >= 0 ? p.snap % values.length : p.uid % values.length];
         if (Array.isArray(v)) p.setV(out, new THREE.Vector3(...v)); else p.setS(out, v); return; } const i = random ? Math.floor(rnd() * snap.count) : p.uid % snap.count; p.snap = i; p.snapFrom = snap;
+      // a bone on a rigid snapshot is only a fitted guess (the .vsnap names none): the CP the effect names wins
+      const inLocal = localCP >= 0 && !snap.rawData.skinning?.some((row) => row?.length);
+      if (inLocal) { p.pos.copy(new THREE.Vector3(...snap.rawData.position[i]).applyMatrix4(s.cp(localCP).matrix())); p.prev.copy(p.pos); return; }
       p.pos.copy(snap.point(i, s.cp(cp).matrix())); p.prev.copy(p.pos); if (snap.data.bone && s.model) p.bone = s.model.bone(snap.boneName()); };
   },
   C_INIT_CreateOnModel(d) {
@@ -425,7 +434,7 @@ function eulerAngles(q) {
 }
 const forwardAngles = (f) => { const xy = Math.hypot(f.x, f.y); return xy <= 0.001 ? new THREE.Vector3(f.z > 0 ? -Math.PI / 2 : Math.PI / 2, 0, 0) : new THREE.Vector3(Math.atan2(-f.z, xy), Math.atan2(f.y, f.x), 0); };
 // Whether a control point was given: in the game one never set reads zero (here it would read cp 0).
-const known = (s, i) => { for (let t = s; t; t = t.parent) if (t.own.has(i)) return true; return s.sim.root.cps.has(i); };
+const known = (s, i) => { for (let t = s; t; t = t.parent) if (t.own.has(i) || t.attachmentPoints.has(i)) return true; return s.sim.root.cps.has(i); };
 const cpValue = (s, i) => (known(s, i) ? s.cp(i).pos.clone() : new THREE.Vector3());
 // Sets a control point's position, keeping its orientation (SetControlPointValue).
 const setCPValue = (s, i, v) => s.override(i, v, s.cp(i).quat);
@@ -717,7 +726,7 @@ const OP = {
   },
   C_OP_RampScalarSpline(d) {
     const r0 = d.m_RateMin ?? 0, r1 = d.m_RateMax ?? 0, f = field(d.m_nField, F.Radius), easeOut = d.m_bEaseOut;
-    return (ps, dt, s, str) => { for (const p of ps) { let k = p.nage; k = easeOut ? 1 - (1 - k) * (1 - k) : k * k; p.setS(f, p.getS(f) + lerp(r0, r1, hash(p.uid, 14)) * dt * str * (easeOut ? 2 * (1 - p.nage) : 2 * p.nage)); } };
+    return (ps, dt, s, str) => { for (const p of ps) { p.setS(f, p.getS(f) + lerp(r0, r1, hash(p.uid, 14)) * dt * str * (easeOut ? 2 * (1 - p.nage) : 2 * p.nage)); } };
   },
   C_OP_SpinUpdate: () => (ps, dt, s, str) => { for (const p of ps) p.rot.addScaledVector(p.rotSpeed, dt * str); },
   C_OP_OscillateVector(d) {
@@ -742,7 +751,7 @@ const OP = {
   },
   C_OP_DistanceToCP(d) {
     const i0 = number(d.m_flInputMin), i1 = number(d.m_flInputMax, 128), o0 = number(d.m_flOutputMin), o1 = number(d.m_flOutputMax, 1), cp = d.m_nStartCP ?? 0, out = field(d.m_nFieldOutput, F.Radius), method = d.m_nSetMethod;
-    return (ps, dt, s) => { for (const p of ps) { const dist = s.cp(cp).pos.distanceTo(p.pos); p.setS(out, setMethod(p, out, remapClamped(dist, i0(p, s), i1(p, s), o0(p, s), o1(p, s)), method, true)); } };
+    return (ps, dt, s) => { for (const p of ps) { const dist = s.cp(cp).pos.distanceTo(p.pos); p.setS(out, setMethod(p, out, remapClamped(dist, i0(p, s), i1(p, s), o0(p, s), o1(p, s)), method)); } };
   },
   C_OP_SetFloatAttributeToVectorExpression(d) {
     const a = vector(d.m_vInput1), b = vector(d.m_vInput2), out = field(d.m_nOutputField, F.ScratchFloat), e = d.m_nExpression;
@@ -774,6 +783,16 @@ const OP = {
         if (p.bone && s.model) { const now = s.model.boneMatrix(p.bone); if (p.boneLast) { const move = now.clone().multiply(p.boneLast.clone().invert()); p.pos.applyMatrix4(move); p.prev.applyMatrix4(move); } p.boneLast = now; continue; }
         if (lock) { p.pos.applyMatrix4(lock); p.prev.applyMatrix4(lock); }
       }
+    };
+  },
+  // The average of a field over the system's particles, remapped into one component of a control
+  // point: the rain's drops now set how many rings its splashes make (CP 7, read by impact_b's rate).
+  C_OP_RemapAverageScalarValuetoCP(d) {
+    const f = field(d.m_nField, F.Alpha), cp = d.m_nOutControlPointNumber ?? 1, comp = d.m_nOutVectorField ?? 0;
+    const i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 1, o0 = d.m_flOutputMin ?? 0, o1 = d.m_flOutputMax ?? 1;
+    return (ps, dt, s) => {
+      let sum = 0; for (const p of ps) sum += p.getS(f);
+      const v = s.cp(cp).pos.clone(); v.setComponent(comp, remapClamped(ps.length ? sum / ps.length : 0, i0, i1, o0, o1)); setCPValue(s, cp, v);
     };
   },
   // Control points for this system and its children.
@@ -837,7 +856,7 @@ const OP = {
   },
   C_OP_SetFloat(d) {
     const v = number(d.m_InputValue), out = field(d.m_nOutputField, F.Radius), method = d.m_nSetMethod, lerpK = number(d.m_Lerp, 1);
-    return (ps, dt, s) => { for (const p of ps) { let x = v(p, s); if (ANGLE.has(out) && !/SCALE/.test(method || '')) x *= Math.PI / 180; p.setS(out, lerp(p.getS(out), setMethod(p, out, x, method, true), lerpK(p, s))); } };
+    return (ps, dt, s) => { for (const p of ps) { let x = v(p, s); if (ANGLE.has(out) && !/SCALE/.test(method || '')) x *= Math.PI / 180; p.setS(out, lerp(p.getS(out), setMethod(p, out, x, method), lerpK(p, s))); } };
   },
   C_OP_Noise(d) {
     const out = field(d.m_nFieldOutput, F.Radius), lo = d.m_flOutputMin ?? 0, hi = d.m_flOutputMax ?? 1, scale = d.m_fl4NoiseScale ?? 0.1, add = d.m_bAdditive, ts = d.m_flNoiseAnimationTimeScale ?? 0;
@@ -902,13 +921,13 @@ const OP = {
   // The difference of a field from the previous particle's, remapped.
   C_OP_DifferencePreviousParticle(d) {
     const fin = field(d.m_nFieldInput, F.Radius), out = field(d.m_nFieldOutput, F.Radius), i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 1, o0 = d.m_flOutputMin ?? 0, o1 = d.m_flOutputMax ?? 1, method = d.m_nSetMethod, active = d.m_bActiveRange;
-    return (ps) => { for (let i = 1; i < ps.length; i++) { const x = ps[i].getS(fin) - ps[i - 1].getS(fin); if (active && (x < i0 || x > i1)) continue; ps[i].setS(out, setMethod(ps[i], out, remapClamped(x, i0, i1, o0, o1), method, true)); } };
+    return (ps) => { for (let i = 1; i < ps.length; i++) { const x = ps[i].getS(fin) - ps[i - 1].getS(fin); if (active && (x < i0 || x > i1)) continue; ps[i].setS(out, setMethod(ps[i], out, remapClamped(x, i0, i1, o0, o1), method)); } };
   },
   // How far along from one control point to another a particle is, remapped into a field.
   C_OP_PercentageBetweenCPs(d) {
     const out = field(d.m_nFieldOutput, F.Alpha), i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 1, o0 = d.m_flOutputMin ?? 0, o1 = d.m_flOutputMax ?? 1, a = d.m_nStartCP ?? 0, b = d.m_nEndCP ?? 1, method = d.m_nSetMethod, active = d.m_bActiveRange, radial = d.m_bRadialCheck !== false;
     return (ps, dt, s) => { const A = s.cp(a).pos, B = s.cp(b).pos, seg = B.clone().sub(A), len2 = Math.max(1e-6, seg.lengthSq());
-      for (const p of ps) { const x = radial ? p.pos.distanceTo(A) / Math.sqrt(len2) : p.pos.clone().sub(A).dot(seg) / len2; if (active && (x < i0 || x > i1)) continue; p.setS(out, setMethod(p, out, remapClamped(x, i0, i1, o0, o1), method, true)); } };
+      for (const p of ps) { const x = radial ? p.pos.distanceTo(A) / Math.sqrt(len2) : p.pos.clone().sub(A).dot(seg) / len2; if (active && (x < i0 || x > i1)) continue; p.setS(out, setMethod(p, out, remapClamped(x, i0, i1, o0, o1), method)); } };
   },
   // The world, here the ground under the hero: particles stop at it, bouncing back by the bounce amount.
   C_OP_WorldTraceConstraint(d) {
@@ -921,6 +940,22 @@ const OP = {
   C_OP_DistanceCull(d) {
     const cp = d.m_nControlPointNumber ?? 0, dist = d.m_flDistance ?? 0, inside = d.m_bCullInside, off = vec(d.m_vecPointOffset);
     return (ps, dt, s) => { const c = s.cp(cp).pos.clone().add(off); for (const p of ps) { const far = p.pos.distanceTo(c) > dist; if (far !== !!inside) p.dead = true; } };
+  },
+  // The weather's: a particle that leaves the sphere round the control point (scaled per axis, so
+  // [1, 1, 0] is an endless column) comes back in on the far side, its speed kept. The rain and the
+  // snow stay round the view as it moves instead of being left behind where they were born.
+  C_OP_MovementLoopInsideSphere(d) {
+    const cp = d.m_nCP ?? 0, dist = d.m_flDistance ?? 100, scale = vec(d.m_vecScale, [1, 1, 1]);
+    return (ps, dt, s) => {
+      if (dist <= 0) return;
+      const c = s.cp(cp).pos;
+      for (const p of ps) {
+        const v = p.pos.clone().sub(c).multiply(scale), l = v.length();
+        if (l <= dist) continue;
+        const shift = v.multiplyScalar(-2 * dist / l);
+        p.pos.add(shift); p.prev.add(shift);
+      }
+    };
   },
   C_OP_MovementRotateParticleAroundAxis(d) {
     const axis = vec(d.m_vecRotAxis, [0, 0, 1]).normalize(), rate = number(d.m_flRotRate, 180), cp = d.m_TransformInput?.m_nControlPoint ?? d.m_nCP ?? 0, local = d.m_bLocalSpace;
@@ -1038,6 +1073,17 @@ Object.assign(OP, {
 
 // Constraints (m_Constraints): run after the operators, they move particles and say whether they did.
 Object.assign(OP, {
+  // A particle that goes under a plane (the ground, for what crawls on it: the plague's centipedes)
+  // is put back onto it, its fall stopped. The plane passes through a point, by the control point
+  // unless it is global, and faces up unless it says otherwise.
+  C_OP_PlanarConstraint(d) {
+    const at = vec(d.m_PointOnPlane), normal = vec(d.m_PlaneNormal, [0, 0, 1]).normalize(), global = d.m_bGlobalOrigin, cp = d.m_nControlPointNumber ?? 0;
+    return (ps, dt, s) => {
+      const o = global ? at : at.clone().add(s.cp(cp).pos); let moved = false;
+      for (const p of ps) { const below = p.pos.clone().sub(o).dot(normal); if (below >= 0) continue; p.pos.addScaledVector(normal, -below); const back = p.prev.clone().sub(o).dot(normal); if (back < 0) p.prev.addScaledVector(normal, -back); moved = true; }
+      return moved;
+    };
+  },
   // A particle outside the shell between the two distances from the centre snaps onto it (a negative
   // maximum: no outer shell); its previous position stays, so the snap shows as velocity.
   C_OP_ConstrainDistance(d) {
@@ -1139,7 +1185,7 @@ Object.assign(OP, {
     const component = (v, i) => (i >= 0 && i <= 2 ? v.getComponent(i) : 0);
     return (ps, dt, s, str) => {
       let a = a0, b = b0; if (cp >= 0) { const c = s.cp(cp).pos; if (fmin >= 0) a *= component(c, fmin); if (fmax >= 0) b *= component(c, fmax); }
-      for (const p of ps) { let ph = Math.min(sync ? s.age : p.age, clamp) * rate; ph -= Math.floor(ph); p.setS(out, lerp(p.getS(out), setMethod(p, out, a + (b - a) * 2 * Math.min(ph, 1 - ph), method, true, dt), str)); }
+      for (const p of ps) { let ph = Math.min(sync ? s.age : p.age, clamp) * rate; ph -= Math.floor(ph); p.setS(out, lerp(p.getS(out), setMethod(p, out, a + (b - a) * 2 * Math.min(ph, 1 - ph), method, dt), str)); }
     };
   },
   // Particles placed along a path with m_bSaveOffset keep their place on it as its control points move.
@@ -1208,7 +1254,7 @@ Object.assign(OP, {
           pass.push(!active || (d2 <= b && a <= d2)); return lerp(lo, hi, saturate((d2 - a) / (b === a ? 1 : b - a)));
         });
         if (!pass.some(Boolean)) continue;
-        lanes.forEach((p, i) => { const cur = p.getS(out), delta = (setMethod(p, out, vals[i], method, true, dt) - cur) * (pass[i] ? str : 0); p.setS(out, add ? cur + (cur + delta) : cur + delta); });
+        lanes.forEach((p, i) => { const cur = p.getS(out), delta = (setMethod(p, out, vals[i], method, dt) - cur) * (pass[i] ? str : 0); p.setS(out, add ? cur + (cur + delta) : cur + delta); });
       }
     };
   },
@@ -1250,13 +1296,13 @@ Object.assign(OP, {
   C_OP_RemapParticleCountToScalar(d) {
     const i0 = number(d.m_nInputMin), i1 = number(d.m_nInputMax, 1), o0 = number(d.m_flOutputMin), o1 = number(d.m_flOutputMax, 1), out = field(d.m_nFieldOutput, F.Radius), method = d.m_nSetMethod, active = d.m_bActiveRange;
     return (ps, dt, s, str) => { const a = Math.trunc(i0(null, s)), b = Math.trunc(i1(null, s)), [lo, hi] = outputs(out, o0(null, s), o1(null, s));
-      for (const p of ps) { if (active && (p.index < a || p.index >= b)) continue; p.setS(out, lerp(p.getS(out), setMethod(p, out, remapClamped(p.index, a, b, lo, hi), method, true, dt), str)); } };
+      for (const p of ps) { if (active && (p.index < a || p.index >= b)) continue; p.setS(out, lerp(p.getS(out), setMethod(p, out, remapClamped(p.index, a, b, lo, hi), method, dt), str)); } };
   },
   C_OP_PercentageBetweenTransforms(d) {
     const out = field(d.m_nFieldOutput, F.Radius), i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 1, [o0, o1] = outputs(out, d.m_flOutputMin ?? 0, d.m_flOutputMax ?? 1), ta = transform(d.m_TransformStart, 0), tb = transform(d.m_TransformEnd, 0);
     const method = d.m_nSetMethod, active = d.m_bActiveRange, radial = d.m_bRadialCheck !== false;
     return (ps, dt, s) => { const a = translation(ta(s)), b = translation(tb(s));
-      for (const p of ps) { const x = percentage(p.pos, a, b, radial); if (active && !(i0 <= x && x <= i1)) continue; p.setS(out, setMethod(p, out, lerp(o0, o1, saturate((x - i0) / (i1 === i0 ? 1 : i1 - i0))), method, true, dt)); } };
+      for (const p of ps) { const x = percentage(p.pos, a, b, radial); if (active && !(i0 <= x && x <= i1)) continue; p.setS(out, setMethod(p, out, lerp(o0, o1, saturate((x - i0) / (i1 === i0 ? 1 : i1 - i0))), method, dt)); } };
   },
   C_OP_PercentageBetweenTransformsVector(d) {
     const out = field(d.m_nFieldOutput, F.Color), i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 1, o0 = vec(d.m_vecOutputMin), o1 = vec(d.m_vecOutputMax, [1, 1, 1]), ta = transform(d.m_TransformStart, 0), tb = transform(d.m_TransformEnd, 0);
@@ -1269,13 +1315,13 @@ Object.assign(OP, {
     const a = number(d.m_flInput1, 1), b = number(d.m_flInput2, 0), out = field(d.m_nOutputField, F.Radius), method = d.m_nSetMethod, e = String(d.m_nExpression ?? 'SCALAR_EXPRESSION_ADD').replace('SCALAR_EXPRESSION_', '');
     const fn = { ADD: (x, y) => x + y, SUBTRACT: (x, y) => x - y, MUL: (x, y) => x * y, DIVIDE: (x, y) => (y === 0 ? 0 : x / y), INPUT_1: (x) => x, MIN: Math.min, MAX: Math.max, MOD: (x, y) => x % y,
       EQUAL: (x, y) => (x === y ? 1 : 0), GT: (x, y) => (x > y ? 1 : 0), LT: (x, y) => (x < y ? 1 : 0) }[e] || (() => 0), cmp = ['EQUAL', 'GT', 'LT'].includes(e);
-    return (ps, dt, s, str) => { for (const p of ps) { const v = fn(a(p, s), b(p, s)); p.setS(out, setMethod(p, out, cmp ? v : v * str, method, true, dt)); } };
+    return (ps, dt, s, str) => { for (const p of ps) { const v = fn(a(p, s), b(p, s)); p.setS(out, setMethod(p, out, cmp ? v : v * str, method, dt)); } };
   },
   // Line of sight (m_bLOS) would need world traces: never blocked here.
   C_OP_DistanceBetweenTransforms(d) {
     const out = field(d.m_nFieldOutput, F.Radius), i0 = number(d.m_flInputMin), i1 = number(d.m_flInputMax, 128), o0 = number(d.m_flOutputMin), o1 = number(d.m_flOutputMax, 1), ta = transform(d.m_TransformStart, 0), tb = transform(d.m_TransformEnd, 0), method = d.m_nSetMethod;
     return (ps, dt, s, str) => { const dist = translation(ta(s)).distanceTo(translation(tb(s)));
-      for (const p of ps) { const a = i0(p, s), b = i1(p, s), v = lerp(o0(p, s), o1(p, s), saturate((dist - a) / (b === a ? 1 : b - a))); p.setS(out, lerp(p.getS(out), setMethod(p, out, v, method, true, dt), str)); } };
+      for (const p of ps) { const a = i0(p, s), b = i1(p, s), v = lerp(o0(p, s), o1(p, s), saturate((dist - a) / (b === a ? 1 : b - a))); p.setS(out, lerp(p.getS(out), setMethod(p, out, v, method, dt), str)); } };
   },
   // Fields of different kinds (a vector and a float): nothing.
   C_OP_LerpToOtherAttribute(d) {
@@ -1292,7 +1338,7 @@ Object.assign(OP, {
     const out = field(d.m_nFieldOutput, F.Radius), i0 = d.m_nInputMin ?? 0, i1 = d.m_nInputMax ?? 1, [o0, o1] = outputs(out, d.m_flOutputMin ?? 0, d.m_flOutputMax ?? 1), back = d.m_bBackwards, method = d.m_nSetMethod; let done = false;
     return (ps, dt, s, str) => {
       if (done || s.endedAt === undefined) return; done = true; const n = ps.length, a = Math.min(n, Math.max(0, back ? n - i1 - 1 : i0)), b = Math.min(n, Math.max(0, back ? n - i0 : i1));
-      for (let i = a; i < b; i++) { const p = ps[i]; p.setS(out, lerp(p.getS(out), setMethod(p, out, remapClamped(i, a, back ? b - 1 : b, back ? o1 : o0, back ? o0 : o1), method, true, dt), str)); }
+      for (let i = a; i < b; i++) { const p = ps[i]; p.setS(out, lerp(p.getS(out), setMethod(p, out, remapClamped(i, a, back ? b - 1 : b, back ? o1 : o0, back ? o0 : o1), method, dt), str)); }
     };
   },
   // The set method applies to the target; the lerp runs from the initial value for the initial-value methods only.
@@ -1340,10 +1386,10 @@ class ControlPoint {
   matrix() { return new THREE.Matrix4().compose(this.pos, this.quat, new THREE.Vector3(1, 1, 1)); }
 }
 class State {
-  constructor(sim, parent) { this.sim = sim; this.parent = parent; this.own = new Map(); this.age = 0; this.start = 0; this.prevDt = 0; this.seed = Math.floor(rnd() * 1e6); }
+  constructor(sim, parent) { this.sim = sim; this.parent = parent; this.own = new Map(); this.attachmentPoints = new Map(); this.age = 0; this.start = 0; this.prevDt = 0; this.seed = Math.floor(rnd() * 1e6); }
   get max() { return this.sim.maxParticles; }
   get model() { return this.sim.root.model; }
-  cp(i) { return this.own.get(i) || (this.parent ? this.parent.cp(i) : this.sim.root.cps.get(i) || this.sim.root.cps.get(0) || new ControlPoint()); }
+  cp(i) { return this.own.get(i) || this.attachmentPoints.get(i) || (this.parent ? this.parent.cp(i) : this.sim.root.cps.get(i) || this.sim.root.cps.get(0) || new ControlPoint()); }
   setCP(i, pos) { const c = this.own.get(i) || new ControlPoint(); c.pos.copy(pos); this.own.set(i, c); }
   setCPRotation(i, q) { const c = this.own.get(i) || Object.assign(new ControlPoint(), { pos: this.cp(i).pos.clone() }); c.quat.copy(q); this.own.set(i, c); }
   override(i, pos, quat, byParent = false) { const c = this.own.get(i) || new ControlPoint(); c.pos.copy(pos); if (quat) c.quat.copy(quat); this.own.set(i, c); if (byParent && quat) (this.parentTurns ||= new Set()).add(i); }
@@ -1414,6 +1460,13 @@ export class Simulation {
     this.particles.push(p);
   }
   update(dt, first = true) {
+    const target = this.studioColorTarget;
+    if (target || this.studioColorMix) {
+      const blend = 1 - Math.exp(-dt * 20);
+      this.studioColorMix = THREE.MathUtils.lerp(this.studioColorMix ?? 0, target ? 1 : 0, blend);
+      if (target) (this.studioColor ??= new THREE.Vector3(...target)).lerp(TMP_STUDIO_COLOR.fromArray(target), blend);
+      if (!target && this.studioColorMix < .001) { this.studioColorMix = 0; this.studioColor = null; }
+    }
     if (this.delay > 0) { this.delay -= dt; if (this.delay > 0) return; }
     if (first && this.preSim > 0 && !this.preSimDone) { this.preSimDone = true; for (let t = 0; t < this.preSim; t += this.maxStep) this.step(this.maxStep); }
     let left = Math.min(dt, this.maxStep * 10);
@@ -1445,7 +1498,11 @@ export class Simulation {
   // C_OP_RestartAfterDuration: the emitters start over, as do the children's; the particles alive live
   // on. A stopped effect stays stopped.
   restart() { const s = this.state; s.restartAt = undefined; if (this.stopped) return; s.start = s.age; for (const e of this.emitters) e.fn.reset(); for (const c of this.children) c.restart(); }
-  render(camera, groupInverse) { for (const r of this.renderers) r.update(r.strength && r.strength(this.state) <= 0 ? [] : this.particles, this.state, camera, groupInverse); for (const c of this.children) c.render(camera, groupInverse); }
+  render(camera, groupInverse) { for (const r of this.renderers) {
+      const tint = r.batch?.mesh.material.uniforms.studioGemMix;
+      if (tint) tint.value = this.studioColorMix ?? 0;
+      r.update(r.strength && r.strength(this.state) <= 0 ? [] : this.particles, this.state, camera, groupInverse);
+    } for (const c of this.children) c.render(camera, groupInverse); }
   *all() { yield this; for (const c of this.children) yield* c.all(); }
   count() { let n = this.particles.length; for (const c of this.children) n += c.count(); return n; }
 }
@@ -1456,7 +1513,7 @@ attribute vec4 color; attribute vec4 uvA; attribute vec4 uvB; attribute float bl
 varying vec4 vColor; varying vec2 vUvA; varying vec2 vUvB; varying float vBlend;
 void main() { vColor = color; vUvA = mix(uvA.xy, uvA.zw, uv); vUvB = mix(uvB.xy, uvB.zw, uv); vBlend = blend; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const fragmentShader = `
-uniform sampler2D map; uniform float overbright; uniform float addSelf; uniform bool studioRecolor; uniform bool saturateColor; uniform int mode; uniform bool blendFrames; uniform int channels;
+uniform sampler2D map; uniform sampler2D alphaMask; uniform bool useAlphaMask; uniform bool studioRefract; uniform float refractShade; uniform bool alphaFromLuma; uniform bool alphaChannelFromLuma; uniform bool studioSoftDisc; uniform float overbright; uniform float addSelf; uniform bool studioRecolor; uniform float studioGemMix; uniform bool saturateColor; uniform int mode; uniform bool blendFrames; uniform int channels;
 uniform sampler2D tSceneDepth; uniform vec2 uSceneSize; uniform float uNear, uFar, uFeather; uniform bool uSoft;
 varying vec4 vColor; varying vec2 vUvA; varying vec2 vUvB; varying float vBlend;
 // m_nTextureChannels: which of the texture's channels give the alpha (the game's spritecard; as
@@ -1467,7 +1524,7 @@ varying vec4 vColor; varying vec2 vUvA; varying vec2 vUvB; varying float vBlend;
 // ball as a solid grey strip.
 vec4 channelMix(vec4 t) {
   float l = dot(t.rgb, vec3(0.299, 0.587, 0.114));
-  if (channels == 2) return vec4(vec3(1.0), t.a);
+  if (channels == 2) return vec4(vec3(1.0), alphaChannelFromLuma ? l : t.a);
   if (channels == 6) return vec4(t.rgb, l);
   if (channels == 7 || channels == 8) return vec4(vec3(1.0), l);
   if (channels == 9) return vec4(t.rrr, t.a);
@@ -1480,8 +1537,29 @@ vec4 channelMix(vec4 t) {
 }
 float viewDepth(float d) { float z = d * 2.0 - 1.0; return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear)); }
 void main() {
+  // A refracting card (a puddle, rain on the river) bends what lies behind it by its normal map. Without
+  // the scene behind as a texture it is shaded instead, through mod2x: lit on one side of each ripple,
+  // dark on the other, a little darker overall where it is wet; flat, it changes nothing.
+  if (studioRefract) {
+    vec4 nt = texture2D(map, vUvA); vec2 n = nt.rg * 2.0 - 1.0; float ra = nt.a * vColor.a;
+    float shade = clamp(0.5 + (n.x + n.y) * refractShade, 0.0, 1.0) - 0.04;
+    gl_FragColor = vec4(vec3(mix(0.5, shade, ra)), ra); return;
+  }
   vec4 t = texture2D(map, vUvA); if (blendFrames) t = mix(t, texture2D(map, vUvB), vBlend); if (studioRecolor) t.rgb = vec3(max(t.r, max(t.g, t.b))); t = channelMix(t);
+  t.rgb = mix(t.rgb, vec3(max(t.r, max(t.g, t.b))), studioGemMix);
   vec3 c = vColor.rgb * t.rgb; float a = t.a * vColor.a;
+  // The alpha-cloud resources use grayscale coverage even with opaque PNG alpha.
+  // Explicit mask layers must be combined with the colour layer, not displayed
+  // as their own opaque sprite quads.
+  if (alphaFromLuma) a = min(a, dot(t.rgb, vec3(0.299, 0.587, 0.114)) * vColor.a);
+  if (useAlphaMask) {
+    vec4 maskSample = texture2D(alphaMask, vUvA);
+    a *= min(maskSample.a, dot(maskSample.rgb, vec3(0.299, 0.587, 0.114)));
+  }
+  // Cosmic weapon: the native sprite uses caustic UV zoom / distortion for its
+  // falloff. Without that stage the texture is a flat bright disk; approximate
+  // the missing coverage in the preview only (other sprites unaffected).
+  if (studioSoftDisc) a *= 1.0 - smoothstep(0.20, 0.50, length(vUvA - vec2(0.5)));
   // Depth feathering: the card fades where it meets what lies behind it (a glow on an item lights its
   // outline and leaves the item seen through it, as in the game).
   if (uSoft && uFeather > 0.0) a *= clamp((viewDepth(texture2D(tSceneDepth, gl_FragCoord.xy / uSceneSize).x) - viewDepth(gl_FragCoord.z)) / uFeather, 0.0, 1.0);
@@ -1497,14 +1575,15 @@ export const SOFT = { tSceneDepth: { value: null }, uSceneSize: { value: new THR
 // How near (game units) a feathered card fades out where nothing is set (the usual authored distance).
 const FEATHER = 6;
 const CHANNELS = ['RGB', 'RGBA', 'A', 'RGB_A', 'RGB_ALPHAMASK', 'RGB_RGBMASK', 'RGBA_RGBALPHA', 'A_RGBALPHA', 'RGB_A_RGBALPHA', 'R', 'G', 'B', 'RALPHA', 'GALPHA', 'BALPHA'].map((c) => `SPRITECARD_TEXTURE_CHANNEL_MIX_${c}`);
-function material(tex, r) {
+function material(texInfo, r) {
+  const tex = texInfo.texture;
   const mode = r.m_nOutputBlendMode === 'PARTICLE_OUTPUT_BLEND_MODE_ADD' ? 1 : r.m_nOutputBlendMode === 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X' ? 5 : 0;
   const feather = /ON_/.test(r.m_nFeatheringMode || '') ? number(r.m_flFeatheringMaxDist, FEATHER)(null, null) * 0.0254 : 0;
   const m = new THREE.ShaderMaterial({
     vertexShader, fragmentShader, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-    uniforms: { studioRecolor: { value: r.m_bStudioRecolor === true }, map: { value: tex }, overbright: { value: number(r.m_flOverbrightFactor, 1)(null, null) }, addSelf: { value: 1 + number(r.m_flAddSelfAmount, 0)(null, null) },
+    uniforms: { studioRefract: { value: r.studioRefract === true }, refractShade: { value: 0.6 * Math.min(1, Math.abs(r.m_flRefractAmount ?? 0.1)) }, studioGemMix: { value: 0 }, studioRecolor: { value: r.m_bStudioRecolor === true }, map: { value: tex }, alphaMask: { value: texInfo.maskTexture || tex }, useAlphaMask: { value: !!texInfo.maskTexture }, alphaFromLuma: { value: !!texInfo.alphaFromLuma }, alphaChannelFromLuma: { value: !!texInfo.alphaChannelFromLuma }, studioSoftDisc: { value: r.studioSoftDisc === true || !!texInfo.tiled }, overbright: { value: number(r.m_flOverbrightFactor, 1)(null, null) }, addSelf: { value: 1 + number(r.m_flAddSelfAmount, 0)(null, null) },
       saturateColor: { value: r.m_bSaturateColorPreAlphaBlend !== false }, mode: { value: mode }, blendFrames: { value: r.m_bBlendFramesSeq0 !== false }, ...SOFT, uFeather: { value: feather },
-      channels: { value: CHANNELS.indexOf(r.m_vecTexturesInput?.[0]?.m_nTextureChannels ?? 'SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA') } },
+      channels: { value: CHANNELS.indexOf(texInfo.channel ?? 'SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA') } },
   });
   // Mod2x: colour = 2 × source × destination, so 50 % grey changes nothing. The canvas's alpha must
   // stay as it is: blended like the colour, it fell to 2 × a × alpha, and the sprite's whole square
@@ -1516,7 +1595,7 @@ function material(tex, r) {
 }
 const lin = (x) => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
 class QuadBatch {
-  constructor(group, tex, r, capacity) {
+  constructor(group, texInfo, r, capacity) {
     // Colours are authored in gamma space and made linear unless the renderer says otherwise; mod2x
     // keeps them as they are, since its neutral is 0.5 (see texture()).
     this.linear = r.m_bGammaCorrectVertexColors !== false && r.m_nOutputBlendMode !== 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X';
@@ -1527,7 +1606,7 @@ class QuadBatch {
     for (const [n, a, k] of [['position', this.pos, 3], ['uv', this.uv, 2], ['color', this.col, 4], ['uvA', this.ua, 4], ['uvB', this.ub, 4], ['blend', this.bl, 1]]) g.setAttribute(n, new THREE.BufferAttribute(a, k).setUsage(THREE.DynamicDrawUsage));
     for (let i = 0; i < capacity; i++) this.uv.set([0, 1, 0, 0, 1, 0, 1, 1], i * 8);
     g.setDrawRange(0, 0); // nothing until the first frame fills it (not the whole empty buffer)
-    this.mesh = new THREE.Mesh(g, material(tex, r)); this.mesh.frustumCulled = false; this.mesh.renderOrder = 10; group.add(this.mesh); this.n = 0;
+    this.mesh = new THREE.Mesh(g, material(texInfo, r)); this.mesh.frustumCulled = false; this.mesh.renderOrder = 10; group.add(this.mesh); this.n = 0;
   }
   begin() { this.n = 0; }
   quad(corners, color, uvA, uvB, blend) {
@@ -1568,22 +1647,38 @@ function billboard(camera, groupInverse) {
 // m_vecColorScale: a renderer's own tint over its particles' colour (Featherfall's white rim drawn
 // red, its smoke pink, its shadow dark grey). Without one, the colour as it is.
 const colorScale = (r) => { if (!r.m_vecColorScale) return null; const v = vector(r.m_vecColorScale, [1, 1, 1]); return (p, s) => v(p, s); };
-const scaled = (k, p, s) => { const c = p.color; if (!k) return [c.x, c.y, c.z]; const m = k(p, s); return [c.x * m.x, c.y * m.y, c.z * m.z]; };
+const TMP_STUDIO_COLOR = new THREE.Vector3();
+const scaled = (k, p, s) => {
+  const { studioColor, studioColorMix } = s.sim;
+  const c = studioColor ? TMP_STUDIO_COLOR.copy(p.color).lerp(studioColor, studioColorMix) : p.color;
+  if (!k) return [c.x, c.y, c.z];
+  const m = k(p, s);
+  return [c.x * m.x, c.y * m.y, c.z * m.z];
+};
 // The engine's blob shader is approximated with a fused metaball surface.
 class BlobRenderer {
- constructor(r,lib,sim){this.r=r;this.lib=lib;const native=lib.materials?.[r.m_hMaterial],tint=native?.vectors?.g_vColorTint??[1,1,1];this.material=new THREE.MeshPhysicalMaterial({color:new THREE.Color().setRGB(...tint.slice(0,3)),vertexColors:true,roughness:.16,metalness:.35,clearcoat:1,transparent:true,opacity:.9,side:THREE.DoubleSide});const normal=native?.textures?.g_tNormal;if(normal&&lib.textures?.[normal])this.material.normalMap=lib.texture({m_hTexture:normal}).texture;this.surface=new MarchingCubes(28,this.material,false,true,16000);this.surface.frustumCulled=false;lib.group.add(this.surface);lib.unsupported.add('C_OP_RenderBlobs: approximate metaball surface');}
+ constructor(r,lib,sim){this.r=r;this.lib=lib;const native=lib.materials?.[r.m_hMaterial],appearance=blobAppearance(r.m_hMaterial,native);this.material=new THREE.MeshPhysicalMaterial({color:new THREE.Color().setRGB(...appearance.tint.slice(0,3)),vertexColors:true,roughness:appearance.roughness,metalness:appearance.metalness,clearcoat:appearance.clearcoat,transparent:true,opacity:appearance.opacity,side:THREE.DoubleSide});const normal=native?.textures?.g_tNormal;if(normal&&lib.textures?.[normal])this.material.normalMap=lib.texture({m_hTexture:normal}).texture;this.surface=new MarchingCubes(28,this.material,false,true,16000);this.surface.frustumCulled=false;lib.group.add(this.surface);lib.unsupported.add('C_OP_RenderBlobs: approximate metaball surface');}
  update(ps,s){this.surface.reset();const live=ps.filter(p=>p.alpha>1/255);this.surface.visible=!!live.length;if(!live.length)return;const box=new THREE.Box3();for(const p of live)box.expandByPoint(p.pos);const radius=Math.max(this.r.m_cutoffRadius??13,...live.map(p=>p.radius)),center=box.getCenter(new THREE.Vector3()),extent=Math.max(32,box.getSize(new THREE.Vector3()).length()+radius*4);this.surface.position.copy(center);this.surface.scale.setScalar(extent/2);for(const p of live.slice(0,256)){const point=p.pos.clone().sub(center).divideScalar(extent).addScalar(.5),r=Math.max(this.r.m_renderRadius??4,p.radius*.5)/extent,c=scaled(this.colorScale,p,s);this.surface.addBall(point.x,point.y,point.z,r*r*92,12,new THREE.Color().setRGB(...c));}this.material.opacity=Math.min(1,Math.max(...live.map(p=>p.alpha)));this.surface.update();}
  dispose(){this.lib.group.remove(this.surface);this.surface.geometry.dispose();this.material.dispose();}
+}
+// VisibilityInputs by distance: a card's alpha by how far it is from the eye, m_flDistanceInputMin..Max
+// onto m_flAlphaScaleMin..Max (the aurora's beams fade as the camera nears them); none without a
+// distance (the puddles' inputs are the projected size, which the runtime does not have). Only where
+// the scene asks (the map's weather): the hero preview's effects keep drawing as they did.
+function visibility(r) {
+  const v = r.VisibilityInputs; if (!v || (v.m_flDistanceInputMin === undefined && v.m_flDistanceInputMax === undefined)) return null;
+  const d0 = v.m_flDistanceInputMin ?? 0, d1 = v.m_flDistanceInputMax ?? 0, a0 = v.m_flAlphaScaleMin ?? 0, a1 = v.m_flAlphaScaleMax ?? 1;
+  return d1 > d0 ? (dist) => remapClamped(dist, d0, d1, a0, a1) : null;
 }
 class SpriteRenderer {
   dispose() { this.batch.dispose(); }
   constructor(r, lib, sim) {
-    const t = lib.texture(r); this.info = t.info; this.batch = new QuadBatch(lib.group, t.texture, r, sim.maxParticles); this.rate = r.m_flAnimationRate ?? 0.1; this.type = r.m_nAnimationType;
+    const t = lib.texture(r); this.info = t.info; this.batch = new QuadBatch(lib.group, t, r, sim.maxParticles); this.rate = r.m_flAnimationRate ?? 0.1; this.type = r.m_nAnimationType;
     this.orient = r.m_nOrientationType; this.radiusScale = number(r.m_flRadiusScale, 1); this.alphaScale = number(r.m_flAlphaScale, 1);
     this.minSize = number(r.m_flMinSize, 0)(); this.maxSize = number(r.m_flMaxSize, 5000)(); this.fadeStart = number(r.m_flStartFadeSize, 1e8)(); this.fadeEnd = number(r.m_flEndFadeSize, 2e8)();
     // Cards lying in a plane fade as they turn edge-on to the eye: full where the dot of their normal
     // and the way to the eye is the start one, gone at the end one (the defaults, 1 and 2, never fade).
-    this.dotStart = r.m_flStartFadeDot ?? 1; this.dotEnd = r.m_flEndFadeDot ?? 2;
+    this.dotStart = r.m_flStartFadeDot ?? 1; this.dotEnd = r.m_flEndFadeDot ?? 2; this.seen = lib.options.distanceFade ? visibility(r) : null;
   }
   update(ps, s, camera, gi) {
     const b = this.batch, { right, up, eye } = billboard(camera, gi); b.begin();
@@ -1591,6 +1686,7 @@ class SpriteRenderer {
       // Screen-size limits: a card that grows too large on screen fades, and its size is clamped.
       const dist = eye.distanceTo(p.pos); let r = p.radius * this.radiusScale(p, s), fade = 1;
       if (r > this.fadeStart * dist) { if (r >= this.fadeEnd * dist) continue; fade = 1 - remap(r, this.fadeStart * dist, this.fadeEnd * dist); }
+      if (this.seen) fade *= this.seen(dist);
       r = Math.min(Math.max(r, this.minSize * dist), this.maxSize * dist);
       const flat = this.orient === 'PARTICLE_ORIENTATION_ALIGN_TO_PARTICLE_NORMAL' ? p.normal : this.orient === 'PARTICLE_ORIENTATION_WORLD_Z_ALIGNED' ? Z : null;
       if (flat && this.dotEnd < this.dotStart) { const d = Math.abs(flat.clone().normalize().dot(eye.clone().sub(p.pos).normalize())); fade *= saturate((d - this.dotEnd) / (this.dotStart - this.dotEnd)); }
@@ -1619,10 +1715,11 @@ class SpriteRenderer {
 class TrailRenderer {
   dispose() { this.batch.dispose(); }
   constructor(r, lib, sim) {
-    const t = lib.texture(r); this.info = t.info; this.batch = new QuadBatch(lib.group, t.texture, r, sim.maxParticles); this.min = r.m_flMinLength ?? 0; this.max = r.m_flMaxLength ?? 2000;
+    const t = lib.texture(r); this.info = t.info; this.batch = new QuadBatch(lib.group, t, r, sim.maxParticles); this.min = r.m_flMinLength ?? 0; this.max = r.m_flMaxLength ?? 2000;
     this.radiusScale = number(r.m_flRadiusScale, 1); this.tail = number(r.m_flTailAlphaScale, 1); this.head = number(r.m_flHeadAlphaScale, 1); this.ignoreDT = r.m_bIgnoreDT;
     this.lengthScale = r.m_flLengthScale ?? 1; this.fadeIn = r.m_flLengthFadeInTime ?? 0; this.ratio = r.m_flConstrainRadiusToLengthRatio ?? 1; this.shift = r.m_flForwardShift ?? 0;
     const tc = r.m_vecTexturesInput?.[0]?.m_TextureControls; this.flipV = tc && number(tc.m_flFinalTextureScaleV, 1)() < 0; this.rate = r.m_flAnimationRate ?? 0.1; this.type = r.m_nAnimationType;
+    this.seen = lib.options.distanceFade ? visibility(r) : null;
   }
   // RenderTrails: a card from the particle back toward its previous position, as long as the
   // movement times m_flTrailLength (per second unless m_bIgnoreDT), no wider than it is long.
@@ -1631,7 +1728,7 @@ class TrailRenderer {
     for (const p of ps) {
       const diff = p.prev.clone().sub(p.pos), dl = diff.length(); if (dl < 1e-6) continue; const dir = diff.divideScalar(dl);
       let len = this.lengthScale * p.trail * dl * oneOverDt; if (this.fadeIn > 0) len *= Math.min(1, p.age / this.fadeIn); len = Math.min(this.max, Math.max(this.min, len)); if (len <= 0) continue;
-      const hw = Math.min(p.radius * this.radiusScale(p, s), this.ratio * len), a = p.alpha * p.alpha2; if (hw <= 0 || a < 1 / 255) continue;
+      const hw = Math.min(p.radius * this.radiusScale(p, s), this.ratio * len), a = p.alpha * p.alpha2 * (this.seen ? this.seen(eye.distanceTo(p.pos)) : 1); if (hw <= 0 || a < 1 / 255) continue;
       const center = p.pos.clone().addScaledVector(dir, len * (0.5 - this.shift)), V = dir.clone().multiplyScalar(len / 2);
       let U = dir.clone().cross(eye.clone().sub(p.pos)); if (U.lengthSq() < 1e-8) U = dir.clone().cross(new THREE.Vector3(0, 0, 1)); U.normalize().multiplyScalar(hw);
       const f = sheetFrame(this.info, p, this.rate, this.type); let uv = f ? f.a : FULL, uv2 = f ? f.b : FULL;
@@ -1646,7 +1743,7 @@ class TrailRenderer {
 class RopeRenderer {
   dispose() { this.batch.dispose(); }
   constructor(r, lib, sim) {
-    const t = lib.texture(r); this.batch = new QuadBatch(lib.group, t.texture, r, sim.maxParticles); this.radiusScale = number(r.m_flRadiusScale, 1);
+    const t = lib.texture(r); this.batch = new QuadBatch(lib.group, t, r, sim.maxParticles); this.radiusScale = number(r.m_flRadiusScale, 1);
     this.vWorld = r.m_flTextureVWorldSize ?? 10; this.vScroll = r.m_flTextureVScrollRate ?? 0; this.info = t.info;
   }
   update(ps, s, camera, gi) {
@@ -1703,7 +1800,7 @@ export class Library {
   // models (optional): { get(vmdl) → { scene, clip } } gives the models of C_OP_RenderModels.
   constructor({ systems, textures, snapshots, url, models = null, options = {} }) {
     this.models = models;
-    this.options = options; this.systems = systems; this.textures = textures; this.snapshots = snapshots; this.url = url; this.cache = new Map(); this.unsupported = new Set();
+    this.options = options; this.systems = systems; this.textures = textures; this.snapshots = snapshots; this.url = url; this.cache = new Map(); this.images = new Map(); this.unsupported = new Set();
     // Snapshots worn items put in place of the hero's (Juggernaut's sword glow along another blade).
     this.aliases = new Map();
     this.group = new THREE.Group(); this.group.matrixAutoUpdate = false; this.group.matrix.copy(SOURCE_TO_GLTF); this.loader = new THREE.TextureLoader();
@@ -1721,25 +1818,42 @@ export class Library {
   texture(r) {
     // Without a texture, or with one the game lacks (the seasonal unusual effects' light glow and
     // smoke: their halo round the item), a card is a soft glow; mod2x would darken a square.
-    let path = r.m_vecTexturesInput?.[0]?.m_hTexture || r.m_hTexture || GLOW;
-    if (!this.textures[path] && r.m_nOutputBlendMode !== 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X') path = path !== GLOW && this.textures[standIn(path)] ? standIn(path) : /smoke/.test(path) ? path : GLOW;
+    const spec = resolveSpriteTextures(r);
+    let path = spec.path;
+    // A completely unspecified texture is not license to invent an opaque quad.
+    // Keep the legacy default glow only for legacy renderers with no vector inputs.
+    if (!path && (!Array.isArray(r.m_vecTexturesInput) || r.m_vecTexturesInput.length === 0)) path = r.m_hTexture || GLOW;
+    if (!path) return { texture: null, info: null };
+    if (!this.textures[path] && r.m_nOutputBlendMode !== 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X') path = this.textures[standIn(path)] ? standIn(path) : path;
     const raw = r.m_nOutputBlendMode === 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X', key = raw ? `${path}#raw` : path;
     if (!this.cache.has(key)) {
-      // options.onTexture: a texture once loaded (the viewer shrinks them on phones).
-      const info = this.textures[path], t = info ? this.loader.load(this.url(info.file), this.options.onTexture) : null;
-      if (t) { t.colorSpace = raw ? THREE.NoColorSpace : THREE.SRGBColorSpace; t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; }
-      this.cache.set(key, { texture: t, info });
+      const info = this.textures[path], url = info ? this.url(info.file) : null;
+      const imageKey = url && (raw ? 'raw:' : 'srgb:') + url;
+      let texture = imageKey ? this.images.get(imageKey) : null;
+      if (imageKey && !texture) {
+        texture = this.loader.load(url, this.options.onTexture);
+        texture.colorSpace = raw ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+        texture.flipY = false; texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+        this.images.set(imageKey, texture);
+      }
+      this.cache.set(key, { texture, info });
     }
-    return this.cache.get(key);
+    const result = this.cache.get(key);
+    const mask = spec.maskPath && spec.maskPath !== path && this.textures[spec.maskPath]
+      ? this.texture({ m_hTexture: spec.maskPath }) : null;
+    return { ...result, channel: spec.channel, tiled: spec.tiled, alphaFromLuma: spec.alphaFromLuma, alphaChannelFromLuma: spec.alphaChannelFromLuma, maskTexture: mask?.texture || null };
   }
-  renderer(r, sim) {
+  renderer(original, sim) {
+    const r = calibrateCosmicFxRenderer(original, sim?.def?._path);
     // A renderer whose texture did not come with the hero would draw bare squares: it is left out.
     if (r._class === 'C_OP_RenderBlobs')return new BlobRenderer(r,this,sim);
     if(r._class==='C_OP_RenderProjected'){const material=this.materials?.[r.m_hProjectedMaterial],path=material?.textures?.g_tColor;if(!path||!this.textures[path]){this.unsupported.add('C_OP_RenderProjected: material unavailable');return null;}this.unsupported.add('C_OP_RenderProjected: approximate ground projection');return new SpriteRenderer({...r,m_hTexture:path,m_nOrientationType:'PARTICLE_ORIENTATION_WORLD_Z_ALIGNED',m_nOutputBlendMode:'PARTICLE_OUTPUT_BLEND_MODE_ADD'},this,sim);}
     if (r._class === 'C_OP_RenderModels') return this.models ? new ModelRenderer(r, this, sim) : null;
     if (!this.texture(r).texture) return null;
     switch (r._class) {
-      case 'C_OP_RenderSprites': return r.m_bRefract ? null : new SpriteRenderer(r, this, sim);
+      // a refracting card is left out, unless the scene asked for it shaded (the map's weather: puddles)
+      case 'C_OP_RenderSprites': return !r.m_bRefract ? new SpriteRenderer(r, this, sim)
+        : this.options.refract ? new SpriteRenderer({ ...r, m_nOutputBlendMode: 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X', studioRefract: true }, this, sim) : null;
       case 'C_OP_RenderTrails': return new TrailRenderer(r, this, sim);
       case 'C_OP_RenderRopes': return new RopeRenderer(r, this, sim);
       case 'C_OP_RenderDeferredLight': return null;
@@ -1747,7 +1861,7 @@ export class Library {
     }
   }
   snapshot(path) { const data = this.snapshots[this.aliases.get(path) ?? path]; return data?.position?.length ? new Snapshot(data, null) : null; }
-  dispose() { this.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); for (const { texture } of this.cache.values()) texture?.dispose(); }
+  dispose() { this.group.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); for (const texture of this.images.values()) texture.dispose(); }
 }
 
 // A bone's twin on the other side (RightWeapon0_JNT, LeftWeapon0_JNT), if the name has a side.

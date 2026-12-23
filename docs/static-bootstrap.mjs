@@ -1,40 +1,41 @@
 import { installNativeDownloads } from './native-download.mjs';
-try {
-  if (!('serviceWorker' in navigator)) throw Error('This browser does not support the static application');
-  const configRequest = fetch('./site-config.json', { cache: 'no-store' });
-  await navigator.serviceWorker.register(new URL('./static-worker.mjs', import.meta.url), {
+import { startPageWorker } from './static-fallback.mjs';
+const deadline = (promise, ms, message) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => (timer = setTimeout(() => reject(Error(message)), ms)))
+  ]).finally(() => clearTimeout(timer));
+};
+async function startServiceWorker(config) {
+  const workers = navigator.serviceWorker;
+  if (!workers) throw Error('No service worker support');
+  await workers.register(new URL('./static-worker.mjs', import.meta.url), {
     type: 'module',
     scope: './',
     updateViaCache: 'none'
   });
-  await navigator.serviceWorker.ready;
-  if (!navigator.serviceWorker.controller)
-    await new Promise((resolve, reject) => {
-      const workers = navigator.serviceWorker;
-      const done = () => {
-        if (!workers.controller) return;
-        clearTimeout(timer);
-        workers.removeEventListener('controllerchange', done);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        workers.removeEventListener('controllerchange', done);
-        reject(Error('Application worker did not take control. Reload this page.'));
-      }, 15000);
-      workers.addEventListener('controllerchange', done);
-      done();
-    });
-  const response = await configRequest;
+  await workers.ready;
+  if (!workers.controller)
+    await new Promise(resolve => workers.addEventListener('controllerchange', resolve, { once: true }));
+  await new Promise(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = resolve;
+    workers.controller.postMessage({ type: 'des-config', config }, [channel.port2]);
+  });
+}
+try {
+  const response = await deadline(
+    fetch('./site-config.json', { cache: 'no-store' }),
+    20000,
+    'Сайт отвечает слишком долго. Проверьте соединение и обновите страницу.'
+  );
   if (!response.ok) throw Error('site-config.json unavailable');
   const config = await response.json();
-  await new Promise((resolve, reject) => {
-    const channel = new MessageChannel(),
-      timer = setTimeout(() => reject(Error('Static application worker timed out')), 10000);
-    channel.port1.onmessage = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    navigator.serviceWorker.controller.postMessage({ type: 'des-config', config }, [channel.port2]);
+  // A forced reload never gets a controller, so the wait is short.
+  await deadline(startServiceWorker(config), 5000, 'Service worker timed out').catch(error => {
+    console.warn('Running without a service worker: ' + error.message);
+    return startPageWorker(config);
   });
   installNativeDownloads(config);
   document.addEventListener(
@@ -62,5 +63,10 @@ try {
   delete document.documentElement.dataset.appLoading;
   const node = document.getElementById('status') ?? document.body;
   node.hidden = false;
-  node.textContent = error.message;
+  const { translate } = await import('./i18n.mjs').catch(() => ({ translate: text => text }));
+  let language = new URLSearchParams(location.search).get('lang');
+  try {
+    language ??= localStorage.getItem('des-language');
+  } catch {}
+  node.textContent = translate(error.message, language ?? 'en');
 }

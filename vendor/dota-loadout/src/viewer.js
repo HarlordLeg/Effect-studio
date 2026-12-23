@@ -1,7 +1,8 @@
 import {mergeWearableClips} from './wearable-clips.js';
-import {activeSkinJoints,attachmentSkinBones,resolveModelAttachment} from './skin-joints.js';
+import {activeSkinJoints,attachmentSkinBones,resolveAttachmentOwner} from './skin-joints.js';
 import {particleSurfaceMeshes} from './surface-meshes.js';
 import {snapshotBinding} from '../../../public/viewer/snapshot-bindings.mjs';
+import {wearableBoneOwners} from './wearable-bones.js';
 // A Dota 2 hero in the browser: the hero, his items and pedestal from the files built by
 // tools/build-heroes.mjs, lit like the game's loadout page, animated, with his particle effects,
 // turned by dragging. One viewer keeps its WebGL context and swaps heroes with load().
@@ -49,7 +50,11 @@ export class HeroViewer {
     const small = globalThis.matchMedia?.('(pointer: coarse)').matches || (globalThis.navigator?.deviceMemory && navigator.deviceMemory <= 4);
     this.textureScale = this.options.textureScale ?? (small ? 0.5 : 1);
     const renderer = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(this.options.pixelRatio ?? globalThis.devicePixelRatio ?? 1, 2)); renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.setClearColor(0x000000, 0);
+    // Drawn at twice the page's size where a mouse says it is a computer: edges and texture detail stay
+    // crisp on an ordinary screen. A machine that cannot keep up goes back to its own size (see pace).
+    const own = Math.min(globalThis.devicePixelRatio ?? 1, 2), fine = globalThis.matchMedia?.('(pointer: fine)').matches;
+    this.pacing = { own, seconds: 0, frames: 0, done: !fine || own >= 2 || this.options.pixelRatio != null };
+    renderer.setPixelRatio(Math.min(this.options.pixelRatio ?? (this.pacing.done ? own : 2), 2)); renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.setClearColor(0x000000, 0);
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
     // The scene is drawn in linear light without a ceiling (the game's HDR), then tone mapped onto
     // the canvas: piled-up glows keep their hue instead of clipping to yellow and white.
@@ -94,17 +99,29 @@ void main() {
 
   // A hero: his id (from options.assets), a hero folder's address (with hero.json inside), or
   // { manifest, url(path) } for bundlers.
-  async load(source) {
+  async load(source, prepare) {
     const ticket = ++this.loading;
     if (typeof source === 'string' && /^[a-z_0-9]+$/.test(source)) source = new URL(`heroes/${source}/`, this.assets).href;
     const { manifest, url } = typeof source === 'string' ? await fetchHero(source) : source;
     if (ticket !== this.loading) return null;
-    const manager = new THREE.LoadingManager(); manager.onProgress = (_, loaded, total) => this.options.onProgress?.(loaded, total);
-    const hero = await buildHero(manifest, url, manager, this.time, this.light, this.textureScale);
+    const manager = new THREE.LoadingManager();
+    let pendingTextures = false, finishTextures;
+    manager.onStart = () => { pendingTextures = true; };
+    manager.onProgress = (_, loaded, total) => this.options.onProgress?.(loaded, total);
+    manager.onLoad = () => { pendingTextures = false; finishTextures?.(); };
+    const hero = await buildHero(manifest, url, manager, this.time, this.light, this.textureScale, (objects) => this.warm(objects));
+    try {
+      if (ticket === this.loading) await prepare?.(hero);
+    } catch (error) {
+      hero.dispose();
+      throw error;
+    }
     // Textures load in the background; the hero shows once they are all in.
-    await new Promise((done) => { if (!manager.itemsTotal || manager.itemsLoaded >= manager.itemsTotal) done(); else { manager.onLoad = done; manager.onError = () => {}; } });
+    if (pendingTextures && ticket === this.loading) await new Promise(done => { finishTextures = done; });
+    if (ticket === this.loading) await this.warm([hero.lib.group, hero.turntable]);
     if (ticket !== this.loading) { hero.dispose(); return null; }
-    this.unload(); this.hero = hero; this.scene.add(hero.lib.group, hero.turntable);
+    this.unload(); this.parked?.dispose(); this.parked = null;
+    this.hero = hero; this.scene.add(hero.lib.group, hero.turntable);
     this.applyLighting(manifest.lighting || DEFAULT_LIGHTING, hero);
     this.turn.angle = this.turn.target = this.turn.velocity = 0; this.view.zoom = this.view.zoomTarget = 1; this.view.pitch = 0;
     this.fit();
@@ -131,6 +148,53 @@ void main() {
   // A kinetic gem in what a slot wears: its activities ([[activity, modifier]], from the manifest's
   // kinetic list), or null; the hero's animations take its modifiers.
   kinetic(slot, activities) { this.hero?.kinetic(slot, activities); }
+  // Desktop preview extension. What is about to be shown, made ready before it is: its textures
+  // sent to the GPU a few per frame and its shaders compiled in parallel. Left to the first frame
+  // that drew it, that frame took 150-700 ms (a hero, measured 2026-11-15) and anything scrolling
+  // beside the preview stopped dead for it. The programs are compiled for the HDR target the
+  // frame draws into, so they are the ones the frame asks for.
+  async warm(objects) {
+    const r = this.renderer; if (!r) return;
+    const textures = new Set();
+    for (const o of objects) o.traverse((m) => {
+      for (const mat of m.material ? [].concat(m.material) : []) {
+        for (const v of Object.values(mat)) if (v?.isTexture) textures.add(v);
+        for (const u of Object.values(mat.uniforms || {})) if (u?.value?.isTexture) textures.add(u.value);
+      }
+    });
+    // an effect's sprite sheet may still be on its way: a moment for it, then on without it
+    const giveUp = performance.now() + 1500;
+    while ([...textures].some((t) => !t.image) && performance.now() < giveUp) await new Promise(requestAnimationFrame);
+    let since = performance.now();
+    for (const t of textures) {
+      if (!t.image) continue;
+      try { r.initTexture(t); } catch { /* drawn the old way, on first use */ }
+      if (performance.now() - since > 6) { await new Promise(requestAnimationFrame); since = performance.now(); }
+    }
+    if (!r.compileAsync) return;
+    // compile() walks only what is visible, and an effect's meshes stay hidden until it has
+    // particles: shown for the walk, which is synchronous, and hidden again straight after
+    const holder = new THREE.Group(); for (const o of objects) if (!o.parent) holder.add(o);
+    const hidden = []; for (const o of objects) o.traverse((m) => { if (!m.visible) { hidden.push(m); m.visible = true; } });
+    const before = r.getRenderTarget(); r.setRenderTarget(this.hdr);
+    let compiling;
+    try { compiling = r.compileAsync(holder.children.length ? holder : objects[0], this.camera, this.scene); } finally {
+      r.setRenderTarget(before); for (const m of hidden) m.visible = false;
+    }
+    try { await compiling; } catch { /* drawn the old way, on first use */ }
+    for (const o of [...holder.children]) holder.remove(o);
+    // what is left of the cost (shadow and effect shaders) comes with the first frame that draws
+    // it: the page may ask for that frame to wait for a better moment (options.beforeShow)
+    await this.options.beforeShow?.();
+  }
+  // Desktop preview extension. The hero off the stage but not let go, for a viewer kept for the
+  // next window: his materials hold their shader programs, and the next hero's warm-up finds
+  // most of them made instead of linking them again. He goes once the next one is on.
+  park() {
+    this.loading++; if (!this.hero) return;
+    this.parked?.dispose(); this.parked = this.hero; this.hero = null;
+    this.scene.remove(this.parked.lib.group, this.parked.turntable);
+  }
   unload() { if (!this.hero) return; this.scene.remove(this.hero.lib.group, this.hero.turntable); this.hero.dispose(); this.hero = null; }
 
   get animations() { return this.hero?.animations || []; }
@@ -165,7 +229,7 @@ void main() {
   place() {
     const { center, size, zoom } = this.view; if (!size) return;
     const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)), tanH = tanV * this.camera.aspect;
-    const depth = Math.max(size.x, size.z) / 2, distance = Math.max((size.y * 0.62) / tanV, (Math.max(size.x, size.z) * 0.68) / tanH) + depth;
+    const depth = Math.max(size.x, size.z) / 2, distance = Math.max((size.y * 0.56) / tanV, (Math.max(size.x, size.z) * 0.6) / tanH) + depth;
     const pitch = this.view.pitch || 0; this.camera.position.set(center.x, center.y + Math.sin(pitch) * distance / zoom, center.z + Math.cos(pitch) * distance / zoom); this.camera.lookAt(center.x, center.y, center.z);
     this.camera.near = Math.max(0.05, distance / zoom / 50); this.camera.far = distance * 10; this.camera.updateProjectionMatrix(); this.camera.updateMatrixWorld();
     const view = this.camera.matrixWorldInverse;
@@ -181,14 +245,24 @@ void main() {
       const r = c.getBoundingClientRect(), x = ((e.clientX - r.left) / r.width) * 2 - 1, y = -((e.clientY - r.top) / r.height) * 2 + 1;
       const s = this.hero.screenBox(this.camera); return x >= s.min.x && x <= s.max.x && y >= s.min.y && y <= s.max.y;
     };
-    this.onDown = (e) => { if (!this.options.controls || e.button !== 0 || !onHero(e)) return; e.stopPropagation(); t.dragging = { x: e.clientX, y: e.clientY, t: performance.now() }; t.velocity = 0; c.setPointerCapture(e.pointerId); c.style.cursor = 'grabbing'; };
+    // Two fingers zoom; a finger that is left goes on turning from where it is.
+    const touches = new Map(), spread = () => { const [a, b] = touches.values(); return Math.hypot(a.x - b.x, a.y - b.y); };
+    let pinch = null;
+    this.onDown = (e) => {
+      if (!this.options.controls || e.button !== 0 || !onHero(e)) return; e.stopPropagation();
+      if (e.pointerType === 'touch') { touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); c.setPointerCapture(e.pointerId); if (touches.size === 2) { pinch = { from: Math.max(spread(), 1), zoom: this.view.zoomTarget }; t.dragging = null; t.velocity = 0; return; } }
+      t.dragging = { x: e.clientX, y: e.clientY, t: performance.now() }; t.velocity = 0; c.setPointerCapture(e.pointerId); c.style.cursor = 'grabbing'; };
     this.onMove = (e) => {
+      if (touches.has(e.pointerId)) { touches.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (pinch) { if (touches.size === 2) this.zoom(pinch.zoom * spread() / pinch.from); return; } }
       if (!t.dragging) { if (this.options.controls) c.style.cursor = onHero(e) ? 'grab' : ''; return; }
       const now = performance.now(), turn = (e.clientX - t.dragging.x) * DRAG; t.target += turn;
       this.view.pitch = THREE.MathUtils.clamp((this.view.pitch || 0) + (e.clientY - t.dragging.y) * DRAG, -1.45, 1.45); this.place();
       t.velocity = t.velocity * 0.5 + (turn / Math.max(8, now - t.dragging.t)) * 1000 * 0.5; t.dragging = { x: e.clientX, y: e.clientY, t: now };
     };
-    this.onUp = (e) => { if (!t.dragging) return; if (performance.now() - t.dragging.t > 80) t.velocity = 0; t.dragging = null; c.style.cursor = this.options.controls ? 'grab' : ''; };
+    this.onUp = (e) => {
+      touches.delete(e.pointerId);
+      if (pinch) { if (touches.size < 2) { pinch = null; const [left] = touches.values(); if (left) { t.dragging = { ...left, t: performance.now() }; t.velocity = 0; } } return; }
+      if (!t.dragging) return; if (performance.now() - t.dragging.t > 80) t.velocity = 0; t.dragging = null; c.style.cursor = this.options.controls ? 'grab' : ''; };
     this.onWheel = (e) => {
       if (!this.options.wheel || !onHero(e)) return; e.preventDefault();
       const d = (e.deltaMode === 1 ? 16 : 1) * (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? -e.deltaX : e.deltaY);
@@ -201,11 +275,21 @@ void main() {
   rotate(angle, { relative = false } = {}) { this.turn.target = relative ? this.turn.target + angle : angle; this.turn.velocity = 0; }
   zoom(value) { this.view.zoomTarget = THREE.MathUtils.clamp(value, 0.6, 3); }
 
+  // Two seconds of frames under forty a second mean the double size is too much here.
+  pace(real) {
+    const p = this.pacing; if (p.done || real >= 0.1) return;
+    p.seconds += real; p.frames++;
+    if (p.seconds < 2) return;
+    if (p.frames / p.seconds < 40) { p.done = true; this.renderer.setPixelRatio(p.own); this.fit(); }
+    p.seconds = p.frames = 0;
+  }
+
   frame() {
     // Paused, the hero, his effects and his materials' clock stand still (the effects take a step too
     // small to see, so that they still face the camera); the turntable and zoom go on.
     this.timer.update(); const real = Math.min(this.timer.getDelta(), 0.1), dt = this.paused ? 1e-6 : real; this.clock += dt; this.time.value = this.clock;
     if (!this.visible || document.hidden || !this.hero) { if (!this.hero) { this.renderer.setRenderTarget(null); this.renderer.clear(); } return; }
+    this.pace(real);
     const t = this.turn;
     if (!t.dragging) { t.target += t.velocity * real; t.velocity *= Math.exp(-GLIDE * real); }
     t.angle += (t.target - t.angle) * (1 - Math.exp(-EASE * real)); this.hero.turntable.rotation.y = t.angle;
@@ -214,9 +298,21 @@ void main() {
     this.hero.update(dt, this.camera);
     this.options.onAfterUpdate?.(this);
     const r = this.renderer;
-    if (this.soft) {
-      const fx = this.hero.lib.group, shadows = r.shadowMap.autoUpdate; fx.visible = false; r.shadowMap.autoUpdate = false; this.scene.overrideMaterial = this.soft.material;
-      r.setRenderTarget(this.soft.target); r.clear(); r.render(this.scene, this.camera);
+    const fxGroup = this.hero.lib.group;
+    const effectsVisible = this.studioEffectsEnabled !== false;
+    SOFT.uSoft.value = false;
+    if (this.soft && effectsVisible && fxGroup.children.some(mesh =>
+      mesh.visible && mesh.geometry?.drawRange.count > 0 && mesh.material?.uniforms?.uFeather?.value > 0
+    )) {
+      const fx = fxGroup, shadows = r.shadowMap.autoUpdate; fx.visible = false; r.shadowMap.autoUpdate = false; this.scene.overrideMaterial = this.soft.material;
+      const transparent = [];
+      this.scene.traverseVisible(o => {
+        if (o.isMesh && (Array.isArray(o.material) ? o.material.every(m => !m.depthWrite) : !o.material.depthWrite)) {
+          transparent.push(o); o.visible = false;
+        }
+      });
+      try { r.setRenderTarget(this.soft.target); r.clear(); r.render(this.scene, this.camera); }
+      finally { for (const mesh of transparent) mesh.visible = true; }
       this.scene.overrideMaterial = null; r.shadowMap.autoUpdate = shadows; fx.visible = this.studioEffectsEnabled !== false;
       SOFT.tSceneDepth.value = this.soft.target.depthTexture; SOFT.uNear.value = this.camera.near; SOFT.uFar.value = this.camera.far; SOFT.uSoft.value = true;
     }
@@ -227,7 +323,7 @@ void main() {
   }
 
   dispose() {
-    this.loading++; this.renderer.setAnimationLoop(null); this.resize.disconnect(); this.intersection.disconnect(); this.unload();
+    this.loading++; this.renderer.setAnimationLoop(null); this.resize.disconnect(); this.intersection.disconnect(); this.unload(); this.parked?.dispose(); this.parked = null;
     const c = this.canvas; c.removeEventListener('pointerdown', this.onDown); c.removeEventListener('pointermove', this.onMove); c.removeEventListener('pointerup', this.onUp); c.removeEventListener('pointercancel', this.onUp); c.removeEventListener('wheel', this.onWheel);
     this.hdr.dispose(); this.bloom?.dispose(); if (this.soft) { this.soft.target.dispose(); this.soft.material.dispose(); SOFT.uSoft.value = false; } this.output.geometry.dispose(); this.output.material.dispose(); this.renderer.dispose();
   }
@@ -247,18 +343,18 @@ const shrink = (scale) => (scale >= 1 ? undefined : (t) => {
   const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); t.image = c; t.needsUpdate = true;
 });
-async function buildHero(manifest, url, manager, time, light, textureScale = 1) {
+export async function buildHero(manifest, url, manager, time, light, textureScale = 1, warm = null) {
   // Each texture once (particle models make materials of their own, many a second).
-  const made = [], textureCache = new Map(), textureOf = (loader, address) => (file, srgb = false) => {
-    const href = address(`textures/${file}`), key = `${href}#${srgb}`; if (textureCache.has(key)) return textureCache.get(key);
-    const t = loader.load(href, shrink(textureScale)); t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 4; made.push(t); textureCache.set(key, t); return t;
+  const made = [], textureCache = new Map(), textureOf = (loader, address, scope = '') => (file, srgb = false) => {
+    const href = address(`textures/${file}`), key = `${scope}${href}#${srgb}`; if (textureCache.has(key)) return textureCache.get(key);
+    const t = loader.load(href, shrink(textureScale)); t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 8; made.push(t); textureCache.set(key, t); return t;
   };
   const texture = textureOf(new THREE.TextureLoader(manager), url);
   // Cube maps from their strip of faces (+X −X +Y −Y +Z −Z in the game's axes), one of each.
   const cubes = new Map();
-  const cubeOf = (address, loading) => (file) => {
-    const href = address(`textures/${file}`); if (cubes.has(href)) return cubes.get(href);
-    const t = new THREE.CubeTexture(); t.colorSpace = THREE.SRGBColorSpace; cubes.set(href, t); made.push(t);
+  const cubeOf = (address, loading, scope = '') => (file) => {
+    const href = address(`textures/${file}`), key = scope + href; if (cubes.has(key)) return cubes.get(key);
+    const t = new THREE.CubeTexture(); t.colorSpace = THREE.SRGBColorSpace; cubes.set(key, t); made.push(t);
     new THREE.ImageLoader(loading).load(href, (img) => {
       const s = img.height; t.images = [0, 1, 2, 3, 4, 5].map((i) => { const c = document.createElement('canvas'); c.width = c.height = s; c.getContext('2d').drawImage(img, i * s, 0, s, s, 0, 0, s, s); return c; });
       t.needsUpdate = true;
@@ -282,12 +378,25 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
   // and such bones, put on and taken off whole (the defaults are kept for when they come back).
   root.traverse((o) => { if (o.isBone) registerBone(o,o); if (o.isSkinnedMesh) o.skeleton.bones.forEach((b,i)=>registerBone(b,b,o.skeleton.boneInverses[i])); });
   const heroBoneNames = new Set(Object.keys(bones));
-  const fit = (scene,attachmentRows) => {
-    const skinned = [], rigid = [], extra = [];
+  // Never fit a new wearable against stale bones belonging to a previous
+  // wearable. The hero's skeleton is the stable reference for every item.
+  // In particular Tinker's two cannons and Timbersaw's articulated claw must
+  // not bind to a detached item's animation rig after changing loadout.
+  const originalHeroBones = { ...bones };
+  const bladeOwners = new Set(manifest.terrorbladeWeaponOwners);
+  const fit = (scene,attachmentRows,privateAnchor) => {
+    let invokerKnot = false;
+    scene.traverse(node => { if (node.isMesh && /crimson_taoist_head/i.test(node.userData.studioSourceName || node.name)) invokerKnot = true; });
+    const skinned = [], rigid = [], extra = [], localBones = [];
+    const seenBones = new Set(), privateBones = new Map();
+    const privateRoot = node => {
+      for (let bone = node; bone?.isBone; bone = bone.parent) if (boneKey(bone) === privateAnchor) return bone;
+      return null;
+    };
     scene.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); else if (o.isMesh) rigid.push(o); });
     for (const mesh of skinned) {
       const active=activeSkinJoints(mesh,attachmentSkinBones(attachmentRows));
-      const mapped = mesh.skeleton.bones.map((b, i) => { if(!active.has(i))return b; const own = bones[boneKey(b)] || bones[b.name.toLowerCase()]; if (own) return own; const parent = (b.parent && (bones[boneKey(b.parent)] || bones[b.parent.name.toLowerCase()])) || (manifest.id==='morphling'&&/^shark_(?:r|l)(?:_back)?_01_jnt$/.test(boneKey(b))?bones.root:null);
+      const mapped = mesh.skeleton.bones.map((b, i) => { if(!active.has(i))return b; const own = originalHeroBones[boneKey(b)] || originalHeroBones[b.name.toLowerCase()]; const knot = invokerKnot && boneKey(b) === 'topknot_0'; const anchor = privateRoot(b), privateBone = anchor === b; if (anchor) privateBones.set(boneKey(b), b); if (anchor && !privateBone) return b; if (own && !knot && !privateBone) return own; if (invokerKnot && b.parent && boneKey(b.parent) === 'topknot_0') return b; const parent = (knot && originalHeroBones.head_1) || (b.parent && (originalHeroBones[boneKey(b.parent)] || originalHeroBones[b.parent.name.toLowerCase()])) || (manifest.id==='morphling'&&/^shark_(?:r|l)(?:_back)?_01_jnt$/.test(boneKey(b))?bones.root:null);
         if (parent && !extra.some((x) => x.bone === b)) {
           // Where it hangs under the hero's bone, from the bind poses of the two: the item's own of
           // that bone (its weapon's bone, Pugna's sceptre, bound otherwise than his default one's),
@@ -296,38 +405,87 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
           const key = boneKey(parent), j = mesh.skeleton.bones.findIndex((x) => boneKey(x) === key);
           const at = (m) => new THREE.Vector3().setFromMatrixPosition(m.clone().invert());
           const own = j >= 0 ? mesh.skeleton.boneInverses[j] : null, hero = inverses[key];
-          const parentInverse = own && (!hero || at(own).distanceTo(at(hero)) < 0.5) ? own : hero;
+          const parentInverse = own && (knot || !hero || at(own).distanceTo(at(hero)) < 0.5) ? own : hero;
           const local = parentInverse ? parentInverse.clone().multiply(mesh.skeleton.boneInverses[i].clone().invert()) : null;
-          extra.push({ bone: b, parent, key: boneKey(b), inverse: mesh.skeleton.boneInverses[i], local });
+          extra.push({ bone: b, parent, key: boneKey(b), inverse: mesh.skeleton.boneInverses[i], local: privateBone ? null : local, privateBone });
         }
         return b; });
-      mesh.skeleton.bones.forEach((b,i)=>{if(active.has(i))registerBone(b,mapped[i],mesh.skeleton.boneInverses[i]);});
+      // Extra bones are available to effects *only while their item is worn*.
+      // Keeping them in the global index after removal breaks later Tinker/Timbersaw weapons.
+      mesh.skeleton.bones.forEach((b, i) => {
+        if (!active.has(i) || mapped[i] !== b || seenBones.has(b)) return;
+        const keys = [...new Set([boneKey(b), b.name.toLowerCase()])].filter(k => k && !heroBoneNames.has(k));
+        if (keys.length) { seenBones.add(b); localBones.push({ bone: b, inverse: mesh.skeleton.boneInverses[i], keys }); }
+      });
       mesh.bind(new THREE.Skeleton(mapped, mesh.skeleton.boneInverses), mesh.bindMatrix);
     }
     // Unskinned items stay as they are, beside the hero.
-    return { meshes: [...skinned, ...rigid], extra };
+    return { meshes: [...skinned, ...rigid], extra, localBones, privateBones };
   };
-  // Refits: an item worn with another it refits (an arcana with a set's armor) puts its own model of
-  // that item in place of the item's (or none, for an invisible box). Undone and done again whenever
-  // what is worn changes.
+  // Register only joints belonging to equipment that is actually worn. This
+  // restores another active joint after removing a same-named sword or cannon.
+  const { attach: attachBoneOwners, detach: detachBoneOwners } = wearableBoneOwners(bones, inverses, heroBoneNames);
+  // A companion stands beside the hero on the turntable; no extra skin joints from
+  // its previous equipment survive a change of wearable.
+  const putOn = w => {
+    for (const x of w.extra || []) { x.parent.add(x.bone); if (x.local) x.local.decompose(x.bone.position, x.bone.quaternion, x.bone.scale); }
+    attachBoneOwners(w);
+    for (const m of w.meshes) root.add(m);
+    if (w.companion) turntable.add(w.companion.group);
+  };
+  const takeOff = w => {
+    if (w.companion) w.companion.group.removeFromParent();
+    for (const m of w.meshes) root.remove(m);
+    detachBoneOwners(w);
+    for (const x of w.extra || []) x.bone.parent?.remove(x.bone);
+  };
   const refitted = [];
   const refit = () => {
     const now = new Set(worn.values());
-    for (const { w, r } of refitted.splice(0)) { if (now.has(w)) for (const m of w.meshes) root.add(m); if (r.fitted) { for (const m of r.fitted.meshes) root.remove(m); for (const x of r.fitted.extra) x.bone.parent?.remove(x.bone); } }
+    for (const { w, r } of refitted.splice(0)) {
+      if (now.has(w)) for (const m of w.meshes) root.add(m);
+      if (r.fitted) takeOff(r.fitted);
+    }
     for (const [, a] of worn) for (const r of a.refits || []) for (const [, w] of worn) {
       if (w === a || w.item !== r.item || (r.style != null && w.styleIndex !== r.style)) continue;
       for (const m of w.meshes) root.remove(m);
-      if (r.scene) { r.fitted ||= fit(r.scene,r.attachments); putOn({ meshes: r.fitted.meshes, extra: r.fitted.extra }); }
+      if (r.scene) { r.fitted ||= fit(r.scene, r.attachments); putOn(r.fitted); }
       refitted.push({ w, r });
     }
   };
-  // A companion (a pet, a summoned unit's look) stands beside the hero on the turntable.
-  const putOn = (w) => { for (const x of w.extra) { x.parent.add(x.bone); if (x.local) x.local.decompose(x.bone.position, x.bone.quaternion, x.bone.scale); bones[x.key] = x.bone; inverses[x.key] = x.inverse; } for (const m of w.meshes) root.add(m); if (w.companion) turntable.add(w.companion.group); };
-  const takeOff = (w) => { if (w.companion) w.companion.group.removeFromParent(); for (const m of w.meshes) root.remove(m); for (const x of w.extra) { x.bone.parent?.remove(x.bone); if (bones[x.key] === x.bone) delete bones[x.key]; if (inverses[x.key] === x.inverse) delete inverses[x.key]; } };
-  const items = names.filter((k) => k !== 'hero' && k !== 'pedestal' && k !== 'animation-source'), defaults = new Map(), worn = new Map(), wearing = new Map();
+  // companion-N: a form or summon of the hero's, stood beside him on its own bones (below)
+  const isCompanionKey = (k) => k.startsWith('companion-');
+  const items = names.filter((k) => k !== 'hero' && k !== 'pedestal' && k !== 'animation-source' && !isCompanionKey(k)), defaults = new Map(), worn = new Map(), wearing = new Map();
   const heroMeshes = []; root.traverse((o) => { if (o.isMesh) heroMeshes.push(o); });
-  for (const name of items) { const w = fit(loaded[name].scene,manifest.attachments?.[name]); defaults.set(name, w); worn.set(name, { ...w, item: null }); putOn(w); }
+  for (const name of items) {
+    const asset = loaded[name];
+    // fit() reparents extra bones out of the source scene before clips are merged.
+    asset.studioTrackNodes = new Map();
+    asset.scene.traverse(node => {
+      asset.studioTrackNodes.set(node.uuid, node);
+      if (node.name && !asset.studioTrackNodes.has(node.name)) asset.studioTrackNodes.set(node.name, node);
+    });
+    const privateAnchor = name.startsWith('part-')
+      ? asset.animations.map(clip => ({ loadout_ti7: 'weapon_root', timb_ti9_loadout: 'ripsawbase9_0' })[clip.name]).find(Boolean)
+      : undefined;
+    const w = fit(asset.scene, manifest.attachments?.[name], privateAnchor);
+    defaults.set(name, w);
+    const current = { ...w, item: null };
+    worn.set(name, current);
+    putOn(current);
+  }
   const turntable = new THREE.Group(); turntable.add(root); if (loaded.pedestal) turntable.add(loaded.pedestal.scene);
+  // The hero's other forms and summons (Lone Druid's bear, Dragon Knight's dragon): whole models of
+  // their own, each on its own clip held in place, put beside him once his pose is known (below).
+  const companions = (manifest.companions || []).map((c) => {
+    const m = loaded[c.owner]; if (!m) return null;
+    const usable = m.animations.filter((x) => x.name && !x.name.startsWith('@') && x.name !== 'bindPose');
+    const clip = usable.find((x) => x.name === c.clip) || usable[0], mixer = new THREE.AnimationMixer(m.scene);
+    if (clip) mixer.clipAction(clip).play();
+    turntable.add(m.scene);
+    return { ...c, scene: m.scene, mixer };
+  }).filter(Boolean);
+  const isCompanion = (o) => { for (let p = o; p; p = p.parent) if (companions.some((c) => c.scene === p)) return true; return false; };
   const materials = new Map();
   // An item's materials come with it, their textures from its folder: keyed by both.
   // skin: the materials a skin (material group) puts in place of the default ones, by name.
@@ -339,7 +497,9 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
     const key = skin?.[o.userData.material] ?? o.userData.material, m = mats[key]; o.visible = !!m; if (!m) return;
     if (!materials.has(base + key)) materials.set(base + key, heroMaterial(m, tex, time, light, cubeMap));
     if (!o.material.userData.hero) o.material.dispose(); // the loader's; ours are shared
-    o.material = materials.get(base + key);if(o.geometry.attributes.color)o.material.vertexColors=true;
+    o.material = materials.get(base + key);
+    if (m.additive) o.castShadow = o.receiveShadow = false;
+    if(o.geometry.attributes.color)o.material.vertexColors=true;
   };
   const dress = (group, ...rest) => group.traverse((o) => { if (o.isMesh) dressMesh(o, ...rest); });
   dress(turntable);
@@ -351,7 +511,16 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
 
   // Animations: the entry once, then the idle loop; the others on request.
   const mixer = new THREE.AnimationMixer(root), clips = new Map(heroModel.animations.map((a) => [a.name, a]));
-  for (const [owner, model] of Object.entries(loaded)) if (owner !== 'hero' && owner !== 'pedestal') mergeWearableClips(clips,model,manifest.wearableSequences?.[owner]??[],manifest.animations?.list??[],heroBoneNames,boneKey,node=>bones[boneKey(node)]||root.getObjectByName(node.name));
+  for (const [owner, model] of Object.entries(loaded)) {
+    if (owner === 'hero' || owner === 'pedestal' || isCompanionKey(owner)) continue;
+    const fitted = worn.get(owner);
+    const privateBones = fitted?.privateBones ?? new Map();
+    const ownBones = new Map((fitted?.localBones ?? []).flatMap(({ bone, keys }) => keys.map(key => [key, bone])));
+    const shared = privateBones.size ? new Set([...heroBoneNames].filter(key => !privateBones.has(key))) : heroBoneNames;
+    mergeWearableClips(clips, model, manifest.wearableSequences?.[owner] ?? [], manifest.animations?.list ?? [], shared, boneKey,
+      node => privateBones.get(boneKey(node)) || ownBones.get(boneKey(node)) || bones[boneKey(node)] || root.getObjectByName(node.name),
+      owner.startsWith('part-') ? manifest.animations?.idle : undefined);
+  }
   const a = manifest.animations || {}, list = (a.list?.length ? [...a.list, ...[...clips.keys()].filter(name=>!a.list.some(x=>x.name===name)).map(name=>({name,loop:/(?:idle|run|walk|loadout)/i.test(name)}))] : [...clips.keys()].map((name) => ({ name,loop:/(?:idle|run|walk|loadout)/i.test(name) }))).filter((x) => clips.has(x.name));
   for (const item of list) if (item.additive) clips.get(item.name).blendMode = THREE.AdditiveAnimationBlendMode;
   const action = (name) => { const c = clips.get(name); return c ? mixer.clipAction(c) : null; };
@@ -391,10 +560,29 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
   // Bounds in the idle pose (for framing, shadows and the drag area); then the entry, if any.
   if (idle) start(idleName, 0);
   mixer.update(0); turntable.updateMatrixWorld(true);
+  // Beside the hero, in turn right and left of him, a gap of a quarter of his width apart; the
+  // pedestal is his alone, and the framing below takes them all in.
+  if (companions.length) {
+    for (const c of companions) c.mixer.update(0);
+    turntable.updateMatrixWorld(true);
+    const measure = (o) => new THREE.Box3().setFromObject(o, true);
+    const own = measure(root), width = own.isEmpty() ? 1 : own.max.x - own.min.x, gap = Math.max(width * 0.25, 0.15);
+    let right = own.isEmpty() ? 0.5 : own.max.x, left = own.isEmpty() ? -0.5 : own.min.x;
+    companions.forEach((c, i) => {
+      const b = measure(c.scene), w = b.isEmpty() ? width : b.max.x - b.min.x, mid = b.isEmpty() ? 0 : (b.min.x + b.max.x) / 2;
+      if (i % 2 === 0) { c.scene.position.x = right + gap + w / 2 - mid; right += gap + w; }
+      else { c.scene.position.x = left - gap - w / 2 - mid; left -= gap + w; }
+    });
+    turntable.updateMatrixWorld(true);
+  }
   const samples = [], point = new THREE.Vector3(), heroBox = new THREE.Box3(), box = new THREE.Box3();
   turntable.traverse((o) => { if (!o.isMesh) return; const count = o.geometry.attributes.position.count, step = Math.max(1, Math.ceil(count / 600)); for (let i = 0; i < count; i += step) samples.push([o, i]); });
   const isPedestal = (o) => { for (let p = o; p; p = p.parent) if (p === loaded.pedestal?.scene) return true; return false; };
-  for (const [mesh, i] of samples) { mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld); box.expandByPoint(point); if (!isPedestal(mesh)) heroBox.expandByPoint(point); }
+  const othersBox = new THREE.Box3();
+  for (const [mesh, i] of samples) {
+    mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld); box.expandByPoint(point);
+    if (isCompanion(mesh)) othersBox.expandByPoint(point); else if (!isPedestal(mesh)) heroBox.expandByPoint(point);
+  }
   if (heroBox.isEmpty()) heroBox.copy(box);
   if (loaded.pedestal && manifest.studioPedestal) {
     // The asset's top is y=0, matching the hero's native ground plane. Floating
@@ -403,6 +591,8 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
     pedestal.scale.set(radius,radius,radius);turntable.updateMatrixWorld(true);
     box.copy(heroBox).union(new THREE.Box3().setFromObject(pedestal));
   }
+  // the pedestal is sized to the hero alone; the framing takes in those beside him
+  if (!othersBox.isEmpty()) { heroBox.union(othersBox); box.union(othersBox); }
   // Props (Pudge's clown car, Largo's frogs): one copy per event, at the hero, shown while their
   // animation plays from the event's frame on, their own clip kept in step with the hero's time.
   // Added after the bounds, which are the hero's alone. (No prop of the game uses an attachment.)
@@ -441,9 +631,10 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
   lib.loader.manager = manager;
   // Attachments by model: the hero's, and those of what each slot wears.
   const attachments = { ...manifest.attachments };
-  const attachment = (name, owner) => resolveModelAttachment(attachments,name,owner);
-  const attachmentMatrix = (at) => {
-    const influence = i => { const bone = bones[at.bones[i].toLowerCase()]; if(!bone) return null;
+  const attachment = (name, owner, entity = 'self') => resolveAttachmentOwner(attachments,name,owner,entity);
+  const attachmentMatrix = (at, owner) => {
+    const local = worn.get(owner);
+    const influence = i => { const key = at.bones[i].toLowerCase(), bone = local?.privateBones?.get(key) || local?.localBones?.find(joint => joint.keys.includes(key))?.bone || bones[key]; if(!bone) return null;
       return toSource(bone.matrixWorld.clone().multiply(new THREE.Matrix4().compose(new THREE.Vector3(...at.offsets[i]).multiplyScalar(0.0254), new THREE.Quaternion(...at.rotations[i]), new THREE.Vector3(1,1,1)))); };
     if(at.bones.length===1&&!at.ignoreRotation)return influence(0);
     const position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion(0,0,0,0);let total=0,reference;
@@ -472,19 +663,26 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
   // The hero's origin as a control point: his turn on the turntable, in the game's axes (facing +x,
   // z up) — the conversion to glTF taken out on both sides, not only before.
   const heroOrigin = () => toSource(root.matrixWorld.clone()).multiply(SOURCE_TO_GLTF);
-  const driverOf = (d) => ({ cp: d.m_iControlPoint ?? 0, type: d.m_iAttachType || 'PATTACH_ABSORIGIN_FOLLOW', attachment: d.m_attachmentName || null, entity: d.m_entityName || 'self', offset: d.m_vecOffset ? new THREE.Vector3(...d.m_vecOffset) : null });
+  const attachType = (type, attachment) => {
+    const name = String(type || '').toUpperCase();
+    return name ? (name.startsWith('PATTACH_') ? name : 'PATTACH_' + name) : attachment ? 'PATTACH_POINT_FOLLOW' : 'PATTACH_ABSORIGIN_FOLLOW';
+  };
+  const driverOf = (d) => ({ cp: d.m_iControlPoint ?? 0, type: attachType(d.m_iAttachType, d.m_attachmentName), attachment: d.m_attachmentName || null, entity: d.m_entityName || 'self', offset: d.m_vecOffset ? new THREE.Vector3(...d.m_vecOffset) : null });
   const configs = (def) => def.m_controlPointConfigurations || [];
   const driversFor = (def, config) => {
     const named = config != null && configs(def).find((c) => c.m_name === config);
     if (named) return (named.m_drivers || []).map(driverOf);
     // An event's config that the system lacks names an attach type (absorigin, point_follow…).
-    if (config && /^(absorigin|point|world)/.test(config)) return [{ cp: 0, type: `PATTACH_${config.replace(/^point/, 'point').toUpperCase()}`, attachment: null, offset: null }];
+    if (config && /^(absorigin|point|world)/.test(config)) return [{ cp: 0, type: `PATTACH_${config.toUpperCase()}`, attachment: null, offset: null }];
     return ((configs(def).find(c=>c.m_name==='preview') || configs(def)[0])?.m_drivers || []).map(driverOf);
   };
   const cpOf = (m) => { const c = { pos: new THREE.Vector3(), quat: new THREE.Quaternion(), matrix() { return new THREE.Matrix4().compose(this.pos, this.quat, new THREE.Vector3(1, 1, 1)); } }; m.decompose(c.pos, c.quat, new THREE.Vector3()); return c; };
   const placeCP = (d, owner, origin) => {
     if (d.type === 'PATTACH_WORLDORIGIN') { const c = cpOf(origin); if (d.offset) c.pos.add(d.offset); return c; }
-    const at = /POINT|CENTER/.test(d.type) && d.attachment ? attachment(d.attachment, owner) : null, c = cpOf((at && attachmentMatrix(at)) || origin);
+    const at = /POINT|CENTER/.test(d.type) && d.attachment ? attachment(d.attachment, owner, d.entity) : null;
+    const matrix = at && attachmentMatrix(at.at, at.owner);
+    if (d.attachment && /POINT|CENTER/.test(d.type) && !matrix) return null;
+    const c = cpOf(matrix || origin);
     if (d.offset) c.pos.add(d.offset.clone().applyQuaternion(c.quat));
     return c;
   };
@@ -519,7 +717,14 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
     for(const{w,r}of refitted)if(r.fitted&&w.meshes.some(m=>meshes.includes(m)))meshes=[...meshes.filter(m=>!w.meshes.includes(m)),...r.fitted.meshes];
     meshes=meshes.filter(m=>m.parent&&m.visible);
     sim.model = { ...model,...snapshotBinding(meshes,SOURCE_TO_GLTF,model), surface: () => surfacePoint(owner || 'hero') };
-    const e = { sim, owner, drivers, fixed: new Map() }, origin = heroOrigin();
+    const origin = heroOrigin();
+    // Weapon children can author blade-specific attachment points. They inherit
+    // the rest of the parent's points, including gem and operator-driven values.
+    const children = bladeOwners.has(owner) ? [...sim.all()].slice(1).flatMap(child => {
+      const attached = driversFor(child.def, null).filter(d => d.attachment && /POINT|CENTER/.test(d.type) && d.cp !== 15 && d.cp !== 16);
+      return attached.length ? [{ child, attached, fixed: new Map(attached.filter(d => !follows(d)).map(d => [d.cp, placeCP(d, owner, origin)])) }] : [];
+    }) : [];
+    const e = { sim, owner, drivers, children, fixed: new Map() };
     for (const d of drivers) if (!follows(d)) e.fixed.set(d.cp, placeCP(d, owner, origin));
     return e;
   };
@@ -536,15 +741,32 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
   // (Scythes of Sorrow's white, off), which the game's gem then overrides.
   const drive = (e, origin) => {
     const cps = e.sim.cps; cps.clear(); cps.set(0, cpOf(origin)); cps.set(15, GEMLESS); cps.set(16, GEMLESS);
-    for (const d of e.drivers) cps.set(d.cp, e.fixed.get(d.cp) || placeCP(d, e.owner, origin));
+    const unresolved = [];
+    let itemAnchor = null;
+    for (const d of e.drivers) {
+      const point = e.fixed.get(d.cp) || placeCP(d, e.owner, origin);
+      if (!point) { unresolved.push(d.cp); continue; }
+      cps.set(d.cp, point);
+      if (d.attachment && /POINT|CENTER/.test(d.type) && (d.cp === 0 || !itemAnchor)) itemAnchor = point;
+    }
+    // A missing auxiliary point belongs near the effect's working attachment.
+    // Leaving it at the hero origin stretches ropes across the scene.
+    if (itemAnchor) for (const cp of unresolved) cps.set(cp, itemAnchor);
+    for (const { child, attached, fixed } of e.children) {
+      for (const driver of attached) {
+        const point = fixed.has(driver.cp) ? fixed.get(driver.cp) : placeCP(driver, e.owner, origin);
+        if (point) child.state.attachmentPoints.set(driver.cp, point);
+        else child.state.attachmentPoints.delete(driver.cp);
+      }
+    }
     const gem = e.color ? [cpOf(new THREE.Matrix4().makeTranslation(...e.color.map(n=>Math.round(n*255)))),cpOf(new THREE.Matrix4().makeTranslation(1,1,0))] : gemPoints(e.owner); if (gem) { cps.set(15, gem[0]); cps.set(16, gem[1]); }
   };
   // The ambient effects: the hero's own and his items' — a slot's default ones only while it wears
   // its default. Worn items may put their own effects and snapshots in place of the hero's.
   let effects = [], studioIsolated=false;
   const replaced = new Map(), replacedBy = new Map(), unusuals = new Map();
-  const ambient = () => {
-    for (const e of effects) e.sim.dispose();
+  const ambient = (retained = new Map()) => {
+    for (const e of effects) if (!retained.has(e.system)) e.sim.dispose();
     replaced.clear(); replacedBy.clear(); lib.aliases.clear();
     const list = (manifest.effects || []).filter((e) => !worn.get(e.owner)?.item);
     // A slot's default replaces effects while it is worn (the hero's own default, always).
@@ -556,7 +778,17 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
       for (const [from, to] of Object.entries(w.style.particles)) { replaced.set(from, to); replacedBy.set(from, slot); }
       for (const [from, to] of Object.entries(w.style.snapshots)) lib.aliases.set(from, to);
     }
-    effects = list.map((e) => { const def = lib.system(replaced.get(e.system) ?? e.system); return def ? Object.assign(instance(def, replacedBy.get(e.system) || e.owner, driversFor(def, null)),{color:e.color??null}) : null; }).filter(Boolean);
+    effects = list.flatMap(e => {
+      const system = replaced.get(e.system) ?? e.system;
+      if (retained.has(system)) return [retained.get(system)];
+      try {
+        const def = lib.system(system);
+        return def ? [{ ...instance(def, replacedBy.get(e.system) || e.owner, driversFor(def, null)), system, color: e.color ?? null }] : [];
+      } catch (error) {
+        lib.unsupported.add(`Particle setup failed: ${system} (${error?.message || error})`);
+        return [];
+      }
+    });
   };
   ambient();
 
@@ -565,8 +797,6 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
   const fire = (ev) => {
     if (ev.stop) { for (const e of live) if (e.system === ev.system) { e.sim.stopEmission(); if (ev.instantly) e.kill = true; } return; }
     const def = lib.system(replaced.get(ev.system) ?? ev.system); if (!def) return;
-    // Events give attach types in short (point_follow) or as the game's names (PATTACH_POINT_FOLLOW).
-    const attachType = (type, att) => (type ? (/^PATTACH_/.test(type) ? type : `PATTACH_${type.toUpperCase()}`) : att ? 'PATTACH_POINT_FOLLOW' : 'PATTACH_ABSORIGIN_FOLLOW');
     const drivers = ev.points ? ev.points.map(([att, type], cp) => att || cp === 0 ? { cp, type: attachType(type, att), attachment: att, offset: null } : null).filter(Boolean) : driversFor(def, ev.config);
     live.push(Object.assign(instance(def, replacedBy.get(ev.system) || 'hero', drivers), { system: ev.system, sequence: ev.sequence, stopOnSeqChange: ev.stopOnSeqChange, born: 0 }));
   };
@@ -588,29 +818,112 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
     }
     lastTime = now;
   };
+  let studioMaterialGems = null;
+  // the recolour window's paint per material: [h, s, v, mode], applied as it changes
+  let studioMaterialPaints = null;
   let studioDisposed = false; const studioPropFiles = new Set();
+  const studioParts = new Map();
+  const releasePart = (owner) => {
+    const part = worn.get(owner);
+    if (!part) return;
+    takeOff(part);
+    worn.delete(owner);
+    delete attachments[owner];
+    for (const mesh of part.meshes) {
+      mesh.geometry.dispose();
+      const key = mesh.userData.material;
+      materials.get(key)?.dispose();
+      materials.delete(key);
+    }
+    defaults.delete(owner);
+    delete loaded[owner];
+    for (let i = samples.length - 1; i >= 0; i--) if (part.meshes.includes(samples[i][0])) samples.splice(i, 1);
+    studioParts.get(owner)?.();
+    studioParts.delete(owner);
+  };
   const disposeProp = gltf => gltf?.scene.traverse(o => { o.geometry?.dispose(); for (const m of Array.isArray(o.material) ? o.material : [o.material]) m?.dispose(); });
   return {
     turntable, lib, box, heroBox, live, get effects() { return effects; },
-    // Effect Studio extension: data-only scene updates for the host application.
+    // Host extension: data-only scene updates for the host application.
     // The public page does not expose an editor or file-write operations.
     studioIsolation(value){studioIsolated=!!value;},
     studioReplayEffects(){for(const e of live)e.sim.dispose();live.length=0;ambient();},
     studioSeekEffects(seconds){ambient();const duration=Math.max(0,Math.min(5,seconds));for(const e of effects){drive(e,heroOrigin());for(let t=0;t<duration;t+=1/120){drive(e,heroOrigin());e.sim.update(Math.min(1/120,duration-t));}}},
-    async studioEffects(patch) {
+    async studioReplaceParts(changes, current) {
+      const prepared = await Promise.allSettled(changes.map(async ({owner, source}) => {
+        if (!source) return {owner, source};
+        const asset = await loader.loadAsync(source.url(source.manifest.models[owner]));
+        return {owner, source, asset};
+      }));
+      const discard = () => {
+        for (const row of prepared) if (row.status === 'fulfilled' && row.value.asset) disposeProp(row.value.asset);
+      };
+      const failure = prepared.find(row => row.status === 'rejected');
+      if (failure || studioDisposed || !current() || prepared.some(row => row.value?.asset?.animations.length)) {
+        discard();
+        if (failure) throw failure.reason;
+        return false;
+      }
+      for (const {value: {owner, source, asset}} of prepared) {
+        releasePart(owner);
+        bladeOwners.delete(owner);
+        if (!source) continue;
+        if (source.manifest.terrorbladeWeaponOwners?.includes(owner)) bladeOwners.add(owner);
+        const descriptors = source.manifest.materials;
+        const itemManager = new THREE.LoadingManager();
+        const addresses = new Set();
+        const address = path => { const href = source.url(path); addresses.add(href); return href; };
+        const scope = source.manifest.models[owner] + ":";
+        const itemTexture = textureOf(new THREE.TextureLoader(itemManager), address, scope);
+        const itemCube = cubeOf(address, itemManager, scope);
+        attachments[owner] = source.manifest.attachments[owner];
+        const part = fit(asset.scene, attachments[owner]);
+        dress(asset.scene, descriptors, itemTexture, '', itemCube);
+        worn.set(owner, { ...part, item: null });
+        putOn(part);
+        for (const mesh of part.meshes) {
+          const count = mesh.geometry.attributes.position.count, step = Math.max(1, Math.ceil(count / 600));
+          for (let i = 0; i < count; i += step) samples.push([mesh, i]);
+        }
+        studioParts.set(owner, () => {
+          for (const href of addresses) {
+            for (const [map, key] of [[textureCache, scope + href + '#true'], [textureCache, scope + href + '#false'], [cubes, scope + href]]) {
+              const tex = map.get(key);
+              if (!tex) continue;
+              tex.dispose(); map.delete(key);
+              const index = made.indexOf(tex);
+              if (index >= 0) made.splice(index, 1);
+            }
+          }
+        });
+      }
+      return true;
+    },
+    async studioEffects(patch, descriptors, preserveHero = false) {
       if (studioDisposed) throw Object.assign(Error('Scene disposed'), {name:'AbortError'});
       const nextFiles = new Set(Object.values(patch.fxModels || {}).map(info => info.file));
+      const loadedProps = await Promise.all([...nextFiles].filter(file => !propModels[file]).map(async file => {
+        try { return [file, await loader.loadAsync(url(file))]; }
+        catch (error) { lib.unsupported.add(`Particle model failed to load: ${file} (${error?.message || error})`); return null; }
+      }));
+      if (studioDisposed) {
+        for (const row of loadedProps) if (row) disposeProp(row[1]);
+        throw Object.assign(Error('Scene disposed'), { name: 'AbortError' });
+      }
+      for (const row of loadedProps) if (row) {
+        propModels[row[0]] = row[1]; studioPropFiles.add(row[0]);
+      }
       for (const file of studioPropFiles) if (!nextFiles.has(file)) { disposeProp(propModels[file]); delete propModels[file]; studioPropFiles.delete(file); }
-      for (const e of effects) e.sim.dispose(); effects = [];
+      const retained = new Map(preserveHero ? effects.filter(e => e.owner === 'hero' && patch.effects.some(next => next.system === e.system)).map(e => [e.system, e]) : []);
       for (const e of live) e.sim.dispose(); live.length = 0;
-      for (const { texture } of lib.cache.values()) texture?.dispose(); lib.cache.clear();
+      for (const key of lib.cache.keys()) if (!preserveHero || !key.startsWith('studio/hero-')) lib.cache.delete(key);
+      const keptTextures = new Set([...lib.cache.values()].map(entry => entry.texture));
+      for (const [key, texture] of lib.images) if (!keptTextures.has(texture)) { texture.dispose(); lib.images.delete(key); }
       lib.materials = patch.materials || {};lib.systems = patch.systems || {}; lib.textures = patch.textures || {}; lib.snapshots = patch.snapshots || {};
       for (const [path, def] of Object.entries(lib.systems)) if (def && !def._path) Object.defineProperty(def, '_path', { value: path });
-      for (const [path, info] of Object.entries(patch.fxModels || {})) {
-        if (!propModels[info.file]) { const gltf = await loader.loadAsync(url(info.file)); if (studioDisposed) { disposeProp(gltf); throw Object.assign(Error('Scene disposed'), {name:'AbortError'}); } propModels[info.file] = gltf; studioPropFiles.add(info.file); }
-      }
+      if (descriptors) Object.assign(manifest.materials, descriptors);
       manifest.fxModels = patch.fxModels || {}; manifest.effects = patch.effects || [];
-      ambient();
+      ambient(retained);
       return { systems: effects.length, warnings: [...lib.unsupported] };
     },
     studioMaterial(name, patch) {
@@ -620,27 +933,60 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
       turntable.traverse((o) => { if (o.isMesh && o.userData.material === name) dressMesh(o); });
       lib.group.traverse(o=>{if(!o.isMesh||o.userData.material!==name)return;const fresh=heroMaterial(manifest.materials[name],texture,time,light,cube);for(const material of Array.isArray(o.material)?o.material:[o.material]){material.copy(fresh);material.userData=fresh.userData;material.userData.studioParticleBaseColor=material.color.clone();material.userData.studioParticleBaseOpacity=material.opacity;material.onBeforeCompile=fresh.onBeforeCompile;material.needsUpdate=true;}fresh.dispose();});
     },
+    studioGemEffects(palette) {
+      for (const effect of effects) {
+        const root = palette[effect.system];
+        effect.gemTarget = root && !root.bake ? root.rgb : null;
+        if (!effect.color || !effect.gemTarget) effect.color = effect.gemTarget;
+        for (const sim of effect.sim.all()) {
+          const gem = palette[sim.def._path];
+          sim.studioColorTarget = gem?.own ? gem.rgb : null;
+        }
+      }
+    },
+    studioGemMaterials(colors) { studioMaterialGems = colors; },
+    studioPaintMaterials(paints) {
+      studioMaterialPaints = paints;
+      for (const [name, material] of materials) { const p = paints?.[name]; material.userData.paint?.(p ?? null); }
+    },
     studioEffectsVisible(visible) { lib.group.visible = !!visible; },
  animations: list.map((x) => ({ ...x, loop: loops.has(x.name), duration: clips.get(x.name).duration })),
     play: (name) => start(name),
     // The clip playing: the animation's variant for what is worn.
     get playing() { return currentName; },
     update(dt, camera) {
-      mixer.update(dt); for (const w of worn.values()) w.companion?.mixer.update(dt);
+      if (studioMaterialGems) {
+        const blend = 1 - Math.exp(-dt * 20);
+        for (const [name, material] of materials) material.userData.gem?.(studioMaterialGems[name] ?? null, blend);
+      }
+      // a material made after the paint came (an item put on since) takes it too
+      if (studioMaterialPaints) for (const [name, material] of materials) { const p = studioMaterialPaints[name]; material.userData.paint?.(p ?? null); }
+      mixer.update(dt); for (const w of worn.values()) w.companion?.mixer.update(dt); for (const c of companions) c.mixer.update(dt);
       // A later event with the same model in the same animation takes over (Ringmaster's box: built, then broken).
       for (const p of props) p.at = currentName === p.sequence && current ? current.time - p.frame / 30 : -1;
       for (const p of props) { const later = props.some((q) => q !== p && q.file === p.file && q.sequence === p.sequence && q.frame > p.frame && q.at >= 0); p.scene.visible = p.at >= 0 && !later; if (p.scene.visible) p.mixer.setTime(p.at); }
       turntable.updateMatrixWorld(true); schedule();
       const origin = heroOrigin();
-      for (const e of effects) drive(e, origin);
-      for (const e of live) drive(e, origin);
-      for (const e of [...effects, ...live]) e.sim.update(dt);
+      const tick = list => {
+        for (let i = 0; i < list.length; i++) {
+          const e = list[i];
+          if (e.gemTarget && e.color) {
+            const blend = 1 - Math.exp(-dt * 20);
+            e.color = e.color.map((channel, i) => THREE.MathUtils.lerp(channel, e.gemTarget[i], blend));
+          }
+          try { drive(e, origin); e.sim.update(dt); e.sim.render(camera, groupInverse); }
+          catch (error) {
+            lib.unsupported.add(`Particle runtime failed: ${e.system ?? e.owner} (${error?.message || error})`);
+            e.sim.dispose(); list.splice(i--, 1);
+          }
+        }
+      };
+      tick(effects); tick(live);
       // Spent effects go: stopped and empty, killed, or long past (a stray endless one). One that
       // outlives its animation by a second is stopped (Marci's taunt basket, which no event stops).
       for (let i = live.length - 1; i >= 0; i--) { const e = live[i]; e.born += dt;
         e.over = e.sequence === currentName ? 0 : (e.over || 0) + dt; if (e.over > 1) e.sim.stopEmission();
         if (e.kill || e.sim.finished || e.born > 20 || (e.born > 0.5 && e.sim.count() === 0 && e.sequence !== currentName)) { e.sim.dispose(); live.splice(i, 1); } }
-      for (const e of [...effects, ...live]) e.sim.render(camera, groupInverse);
     },
     // The rectangle the hero covers on screen (normalized device coordinates), with a small margin.
     screenBox(camera) {
@@ -668,7 +1014,7 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
     // Puts an item on a slot — source: { manifest, url(path) } of an item folder, with the style's
     // index — or the slot's default back (source null). Resolves once it is on, textures loaded.
     async wear(slot, source, style = 0, current = () => true) {
-      let record = defaults.get(slot) || { meshes: [], extra: [] }, m = null, s = null, key = null;
+      let record = defaults.get(slot) || { meshes: [], extra: [], localBones: [] }, m = null, s = null, key = null;
       if (source) {
         m = source.manifest; s = m.styles[style] || m.styles[0]; key = `${source.url('')}#${m.styles.indexOf(s)}`;
         record = wearing.get(key);
@@ -680,6 +1026,8 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
           lib.add({ systems: m.systems, snapshots: m.snapshots, textures: Object.fromEntries(Object.entries(m.textures || {}).map(([k, v]) => [k, { ...v, file: source.url(`fx/${v.file}`) }])) });
           scenes.forEach((sc, i) => dress(sc.scene, m.materials, tex, source.url(''), itemCube, m.skins?.[s.models[i]]?.[(s.skin || 0) - 1]));
           await new Promise((done) => { if (!itemManager.itemsTotal || itemManager.itemsLoaded >= itemManager.itemsTotal) done(); else { itemManager.onLoad = done; itemManager.onError = () => {}; } });
+          // desktop preview extension: ready on the GPU before it is put on (Viewer.warm)
+          if (warm) await warm(scenes.map((sc) => sc.scene));
           let companion = null;
           if (s.companion) {
             const c = s.companion, gltf = await loader.loadAsync(source.url(m.models[c.model])), group = new THREE.Group(), mixer = new THREE.AnimationMixer(gltf.scene);
@@ -700,15 +1048,16 @@ async function buildHero(manifest, url, manager, time, light, textureScale = 1) 
       if (!current()) return;
       // Off with the old first: the new one's extra bones must not find the old one's by name.
       const old = worn.get(slot); if (old) takeOff(old);
-      if (record.scenes && !record.meshes) { record.meshes = []; record.extra = []; for (const sc of record.scenes) { const w = fit(sc.scene,record.attachments); record.meshes.push(...w.meshes); record.extra.push(...w.extra); } }
-      putOn(record);
-      worn.set(slot, { meshes: record.meshes, extra: record.extra, companion: record.companion, refits: record.refits || [], item: m ? m.id : null, style: s, styleIndex: m ? m.styles.indexOf(s) : 0, unusual: m?.unusual || null });
+      if (record.scenes && !record.meshes) { record.meshes = []; record.extra = []; record.localBones = []; for (const sc of record.scenes) { const w = fit(sc.scene,record.attachments); record.meshes.push(...w.meshes); record.extra.push(...w.extra); record.localBones.push(...w.localBones); } }
+      const currentWear = { meshes: record.meshes, extra: record.extra, localBones: record.localBones, companion: record.companion, refits: record.refits || [], item: m ? m.id : null, style: s, styleIndex: m ? m.styles.indexOf(s) : 0, unusual: m?.unusual || null };
+      putOn(currentWear);
+      worn.set(slot, currentWear);
       attachments[slot] = m ? record.attachments : manifest.attachments?.[slot];
       refit(); ambient(); remodify(); reskin(); gemTint();
     },
     dispose() {
-      studioDisposed = true; loaded['animation-source']?.scene.traverse(o=>{o.geometry?.dispose();for(const material of Array.isArray(o.material)?o.material:[o.material])material?.dispose();}); for (const file of studioPropFiles) disposeProp(propModels[file]); studioPropFiles.clear();
-      mixer.stopAllAction(); for (const p of props) p.mixer.stopAllAction(); turntable.traverse((o) => { o.geometry?.dispose(); });
+      studioDisposed = true; for (const release of studioParts.values()) release(); studioParts.clear(); loaded['animation-source']?.scene.traverse(o=>{o.geometry?.dispose();for(const material of Array.isArray(o.material)?o.material:[o.material])material?.dispose();}); for (const file of studioPropFiles) disposeProp(propModels[file]); studioPropFiles.clear();
+      mixer.stopAllAction(); for (const p of props) p.mixer.stopAllAction(); for (const c of companions) c.mixer.stopAllAction(); turntable.traverse((o) => { o.geometry?.dispose(); });
       for (const r of wearing.values()) for (const mesh of r.meshes || []) mesh.geometry?.dispose();
       for (const w of defaults.values()) for (const mesh of w.meshes) mesh.geometry?.dispose();
       for (const m of materials.values()) m.dispose(); for (const t of made) t.dispose(); lib.dispose();

@@ -16,4 +16,21 @@ export function activeSkinJoints(mesh,attachmentBones=[]) {
 }
 
 export const attachmentSkinBones=rows=>Object.values(rows??{}).flatMap(row=>(row.bones??[]).filter((_,i)=>(row.weights?.[i]??(i===0?1:0))>0));
-export const resolveModelAttachment=(rows,name,owner)=>rows[owner]?.[name]??rows.hero?.[name]??null;
+// The particle entity 'self_with_wearables' resolves attachments across the entire
+// equipped loadout, not only the particle's owner. Spectre's arcana effects use it
+// for head, skirt and shoulder points. Keep 'parent' tied to the hero alone.
+export const resolveAttachmentOwner=(rows,name,owner,entity='self')=>{
+  const find=key=>{const values=rows[key];if(!values)return null;
+    return values[name]??Object.entries(values).find(([k])=>k.toLowerCase()===String(name).toLowerCase())?.[1]??null;};
+  const entry=key=>{const at=find(key);return at ? {at, owner:key} : null;};
+  if(entity==='parent')return entry('hero');
+  const own=entry(owner);if(own)return own;
+  if(entity==='self_with_wearables')for(const key of Object.keys(rows)){
+    if(key!=='hero'&&key!==owner&&key!=='pedestal'){
+      const match=entry(key);if(match)return match;
+    }
+  }
+  return entry('hero');
+};
+
+export const resolveModelAttachment = (...args) => resolveAttachmentOwner(...args)?.at ?? null;

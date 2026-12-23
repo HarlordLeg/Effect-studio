@@ -14,6 +14,20 @@ self.addEventListener('message', event => {
     event.ports[0]?.postMessage({ ok: true });
   }
 });
+// A blocked or unreachable server leaves a request hanging for minutes: give up on its headers.
+const NO_ANSWER = 'Сервер не отвечает. Проверьте соединение или включите VPN и повторите.';
+async function answer(url, options, ms) {
+  if (!globalThis.AbortController || !globalThis.setTimeout) return fetch(url, options);
+  const controller = new AbortController(),
+    timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch {
+    throw Error(NO_ANSWER);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function config() {
   if (configuration) return configuration;
   const response = await fetch(new URL('site-config.json', self.registration.scope), { cache: 'no-store' });
@@ -91,11 +105,15 @@ async function token() {
   if (!sessionPending)
     sessionPending = (async () => {
       const c = await config(),
-        response = await fetch(new URL('/api/widget/session', c.serverUrl), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: c.siteKey, ...(session?.token ? { previousToken: session.token } : {}) })
-        });
+        response = await answer(
+          new URL('/api/widget/session', c.serverUrl),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: c.siteKey, ...(session?.token ? { previousToken: session.token } : {}) })
+          },
+          15000
+        );
       const value = await response.json();
       if (!response.ok) throw Error(value.error ?? 'Session failed');
       session = { token: value.token, until: Date.now() + Math.max(0, (value.expiresIn ?? 600) - 60) * 1000 };
@@ -119,7 +137,9 @@ async function proxy(request, { authenticated = true } = {}) {
       if (value !== null) headers.set(name, value);
     }
     if (authenticated) headers.set('Authorization', 'Bearer ' + (await token()));
-    const response = await fetch(target, { method: request.method, headers, body: bytes });
+    const options = { method: request.method, headers, body: bytes };
+    // Only reads may be cut short: a build that was sent must not be reported as lost.
+    const response = await (request.method === 'GET' ? answer(target, options, 30000) : fetch(target, options));
     // Authentication is rejected before build work starts, so this retry cannot duplicate a job.
     if (response.status !== 401 || !authenticated || attempt) return response;
     session = null;
@@ -189,7 +209,14 @@ async function route(request, event) {
   if (request.method === 'GET' && name === '/api/drow-wardrobe') return proxy(request);
   if (name.startsWith('/api/recolor/')) return proxy(request);
   // Cosmetics come from the server itself: the published copy lags behind new items and effects.
-  if (request.method === 'GET' && name === '/api/cosmetics') return proxy(request);
+  if (request.method === 'GET' && name === '/api/cosmetics')
+    try {
+      return await proxy(request);
+    } catch (error) {
+      const { base, manifest } = await assets(event);
+      if (!manifest.cosmetics) throw error;
+      return publication(new URL(manifest.cosmetics, base), event);
+    }
   if (request.method === 'GET' && (name.startsWith('/api/') || name.startsWith('/images/'))) {
     const { base, manifest } = await assets(event);
     let ref;

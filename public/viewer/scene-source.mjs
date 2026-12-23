@@ -1,10 +1,18 @@
 import { enableDarkBlend, forceParticleColor } from '../particles/recolor.mjs';
+import { calibratePreviewMaterial } from './material-calibration.mjs';
 import { normalizeSnapshot } from './snapshot-data.mjs';
 import { sceneAnimations, sourceModel } from './scene-animations.mjs';
 const enc = new TextEncoder(),
   dec = new TextDecoder();
 const compiled = p => String(p ?? '').replace(/_c$/, '');
 const systemKey = p => compiled(p).replace(/\.vpcf$/, '');
+const materialStem = n =>
+  String(n)
+    .toLowerCase()
+    .replaceAll('\\', '/')
+    .split('/')
+    .at(-1)
+    .replace(/\.vmat(?:_c)?$/, '');
 const finite = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
 export function readGlb(bytes) {
   const array = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
@@ -183,23 +191,46 @@ export class SceneSource {
         native =
           materialByName[original] ??
           materialByName[compiled(original)] ??
-          Object.entries(materialByName).find(
-            ([n]) =>
-              n
-                .split('/')
-                .at(-1)
-                .replace(/\.vmat(?:_c)?$/, '') === original.replace(/\.vmat(?:_c)?$/, '')
-          )?.[1];
+          Object.entries(materialByName).find(([n]) => materialStem(n) === materialStem(original))?.[1];
       const embedded = { color: texture(base.baseColorTexture), normal: texture(m.normalTexture) },
         descriptor = {
           ...embedded,
+          previewLighting: register && owner !== 'pedestal',
           alphaTest: m.alphaMode === 'MASK' ? (m.alphaCutoff ?? 0.5) : 0,
           translucent: m.alphaMode === 'BLEND',
-          specScale: base.metallicFactor ?? 0.2,
+          specScale: base.roughnessFactor === undefined ? 0.2 : 0.2 * (1 - base.roughnessFactor),
           rimScale: 0.15,
           baseColor: rgba(base.baseColorFactor),
           ...(native?.descriptor ?? {})
         };
+      // The export may already hold the cutout in the base colour's alpha while the native flags are unset.
+      if (!descriptor.alphaTest && m.alphaMode === 'MASK') descriptor.alphaTest = m.alphaCutoff ?? 0.5;
+      if (m.alphaMode === 'BLEND') descriptor.translucent = true;
+      if (descriptor.opacity && !descriptor.translucent && !descriptor.additive && !descriptor.alphaTest)
+        descriptor.alphaTest = 0.5;
+      if (materialStem(original) === 'arc_warden_base_additive') {
+        const legacyImage = pattern => image((json.images ?? []).findIndex(row => pattern.test(row.name ?? '')));
+        descriptor.masks ??= legacyImage(/arc_warden_base_additive_vmat_g_tmasks1/i);
+        descriptor.detail ??= legacyImage(/arc_warden_detail_psd/i);
+      }
+      // Older Arc Warden wearables have the metal mask but no cube map to reflect.
+      if (
+        register &&
+        String(meta.sourceModel ?? model ?? '')
+          .replaceAll('\\', '/')
+          .toLowerCase()
+          .startsWith('models/items/arc_warden/') &&
+        descriptor.specular
+      ) {
+        descriptor.expectsReflectionCube = true;
+        descriptor.metalnessWithoutCube = 0.3;
+      }
+      if (
+        !embedded.color &&
+        native?.images?.color?.data &&
+        descriptor.baseColor?.slice(0, 3).every(value => value === 0)
+      )
+        descriptor.baseColor = [1, 1, 1, descriptor.baseColor[3]];
       for (const [field, info] of Object.entries(native?.images ?? {})) {
         if (info?.data) {
           const name = id + '-' + field;
@@ -212,7 +243,7 @@ export class SceneSource {
         this.warnings.push('Particle model material unavailable: ' + original);
         continue;
       }
-      this.manifest.materials[id] = this.sanitizeMaterial(descriptor, embedded);
+      this.manifest.materials[id] = this.sanitizeMaterial(calibratePreviewMaterial(descriptor, original), embedded);
       this.materialMetadata.set(id, {
         name: original,
         materialPath: Object.entries(materialByName).find(([, v]) => v === native)?.[0] ?? original,
@@ -333,7 +364,7 @@ export class SceneSource {
           this.files.set('textures/' + name, 'data:' + (image.mime ?? 'image/png') + ';base64,' + image.data);
           descriptor[field] = name;
         }
-      this.manifest.materials[id] = this.sanitizeMaterial(descriptor, fallback);
+      this.manifest.materials[id] = this.sanitizeMaterial(calibratePreviewMaterial(descriptor, info.name), fallback);
     }
   }
 
@@ -369,7 +400,8 @@ function normalized(value, map) {
 }
 const bytes64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 export function effectSource(scene, entries, { glow = null } = {}) {
-  const systems = {},
+  const sourcePaths = {},
+    systems = {},
     textures = {},
     snapshots = {},
     effects = [],
@@ -384,7 +416,7 @@ export function effectSource(scene, entries, { glow = null } = {}) {
       continue;
     }
     warnings.push(...(packet.missing ?? []).map(p => 'Missing particle resource: ' + p));
-    const prefix = 'studio/' + index + '/',
+    const prefix = 'studio/' + (entry.namespace ?? index) + '/',
       remap = new Map();
     for (const path of Object.keys(packet.definitions ?? {})) remap.set(compiled(path), prefix + systemKey(path));
     for (const path of Object.keys(packet.textures ?? {})) remap.set(compiled(path), prefix + compiled(path));
@@ -405,6 +437,7 @@ export function effectSource(scene, entries, { glow = null } = {}) {
         forceParticleColor(def, rgb);
         enableDarkBlend(def, rgb);
       }
+      sourcePaths[id] = path;
       systems[id] = def;
     }
     for (const [path, t] of Object.entries(packet.textures ?? {})) {
@@ -482,7 +515,7 @@ export function effectSource(scene, entries, { glow = null } = {}) {
       'materials/particle/smoke1/smoke1.vtex'
     ])
       textures[path] ??= { file: glow };
-  return { systems, textures, snapshots, effects, fxModels, materials, bindings, warnings };
+  return { systems, sourcePaths, textures, snapshots, effects, fxModels, materials, bindings, warnings };
 }
 
 export function applyParticleBinding(def, binding) {
