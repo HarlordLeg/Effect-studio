@@ -45,6 +45,8 @@ function multiplyLayer(usable, taken) {
   const u = control(c.m_flFinalTextureOffsetU), v = control(c.m_flFinalTextureOffsetV);
   return {
     path: input.m_hTexture,
+    // the layer covers by its brightness: a black recolour (recolor.mjs) has no light to cut its shape with
+    luma: input.m_nTextureChannels === 'SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA',
     blend: literal(input.m_flTextureBlend, 1),
     scale: [literal(c.m_flFinalTextureScaleU, 1), literal(c.m_flFinalTextureScaleV, 1)],
     offset: [u.at, v.at],

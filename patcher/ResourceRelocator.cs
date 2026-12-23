@@ -161,7 +161,10 @@ internal static class ResourceRelocator
                         || resource.ContainsBlockType(ValveResourceFormat.BlockType.NTRO)
                     )
                         throw new InvalidDataException("Cannot recolor this particle format: " + file.Input);
-                    ForceColor(particle.Data, file.Color);
+                    var sources = new Dictionary<string, string>();
+                    foreach (var pair in paths)
+                        sources[pair.Value] = pair.Key;
+                    ParticleRecolor.Apply(particle.Data, file.Color, sources);
                     dataChanged = true;
                 }
                 using (var stream = File.Create(file.Output))
@@ -223,11 +226,6 @@ internal static class ResourceRelocator
             a.Add(new KVObject(channel));
         a.Add(new KVObject(255));
         return a;
-    }
-
-    private static void ForceColor(KVObject root, int[] rgb)
-    {
-        ParticleRecolor.Apply(root, rgb);
     }
 
     private static KVObject Rewrite(

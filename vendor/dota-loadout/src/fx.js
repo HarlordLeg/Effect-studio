@@ -1552,7 +1552,7 @@ const fragmentShader = `
 uniform sampler2D map; uniform sampler2D alphaMask; uniform bool useAlphaMask; uniform bool studioRefract; uniform float refractShade; uniform bool alphaFromLuma; uniform bool alphaChannelFromLuma; uniform bool studioSoftDisc; uniform float overbright; uniform float addSelf; uniform bool studioRecolor; uniform float studioGemMix; uniform bool saturateColor; uniform int mode; uniform bool blendFrames; uniform int channels;
 uniform sampler2D tSceneDepth; uniform vec2 uSceneSize; uniform float uNear, uFar, uFeather; uniform bool uSoft;
 uniform bool useGradient; uniform sampler2D gradientMap; uniform int gradientTurns; uniform vec2 gradientOffset; uniform vec3 globalTint;
-uniform bool useLayer; uniform sampler2D layerMap; uniform float layerBlend;
+uniform bool useLayer; uniform bool layerLuma; uniform sampler2D layerMap; uniform float layerBlend;
 varying vec4 vColor; varying vec2 vUvA; varying vec2 vUvB; varying float vBlend; varying vec2 vCard; varying vec2 vLayer;
 // m_nTextureChannels: which of the texture's channels give the alpha (the game's spritecard; as
 // ValveResourceFormat masks a first layer). A glow on black with a solid alpha, read as RGBA_RGBALPHA,
@@ -1594,7 +1594,7 @@ void main() {
     c *= g.rgb; if (mode == 0) a *= max(g.r, max(g.g, g.b));
   }
   // A layer multiplied in part way (sprite-textures.js multiplyLayer), colour and alpha alike.
-  if (useLayer) { vec4 l = texture2D(layerMap, vLayer); c *= mix(vec3(1.0), l.rgb, layerBlend); a *= mix(1.0, l.a, layerBlend); }
+  if (useLayer) { vec4 l = texture2D(layerMap, vLayer); if (layerLuma) l.a = max(l.r, max(l.g, l.b)); c *= mix(vec3(1.0), l.rgb, layerBlend); a *= mix(1.0, l.a, layerBlend); }
   // The alpha-cloud resources use grayscale coverage even with opaque PNG alpha.
   // Explicit mask layers must be combined with the colour layer, not displayed
   // as their own opaque sprite quads.
@@ -1612,6 +1612,7 @@ void main() {
   if (uSoft && uFeather > 0.0) a *= clamp((viewDepth(texture2D(tSceneDepth, gl_FragCoord.xy / uSceneSize).x) - viewDepth(gl_FragCoord.z)) / uFeather, 0.0, 1.0);
   if (mode == 5) { vec3 m = mix(vec3(0.5), mix(vec3(0.5), c, vColor.rgb), vec3(a)); gl_FragColor = vec4(clamp(m, 0.0, 1.0), a); return; }
   c *= overbright; if (saturateColor) c = clamp(c, 0.0, 1.0); c *= addSelf;
+  if (mode != 1) a = min(a, 1.0);
   gl_FragColor = vec4(c * a, mode == 1 ? 0.0 : a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -1649,7 +1650,7 @@ function material(texInfo, r) {
       useGradient: { value: !!texInfo.gradient }, gradientMap: { value: texInfo.gradient ? gradientTexture(texInfo.gradient.stops) : null },
       gradientTurns: { value: texInfo.gradient?.turns ?? 0 }, gradientOffset: { value: new THREE.Vector2(...(texInfo.gradient?.offset ?? [0, 0])) },
       globalTint: { value: new THREE.Vector3(1, 1, 1) },
-      useLayer: { value: !!texInfo.multiply }, layerMap: { value: texInfo.multiply?.texture ?? null }, layerBlend: { value: texInfo.multiply?.blend ?? 0 } },
+      useLayer: { value: !!texInfo.multiply }, layerLuma: { value: !!texInfo.multiply?.luma }, layerMap: { value: texInfo.multiply?.texture ?? null }, layerBlend: { value: texInfo.multiply?.blend ?? 0 } },
   });
   // Mod2x: colour = 2 × source × destination, so 50 % grey changes nothing. The canvas's alpha must
   // stay as it is: blended like the colour, it fell to 2 × a × alpha, and the sprite's whole square
@@ -1819,7 +1820,7 @@ class TrailRenderer {
   dispose() { this.batch.dispose(); }
   constructor(r, lib, sim) {
     const t = lib.texture(r); this.info = t.info; this.batch = new QuadBatch(lib.group, t, r, sim.maxParticles); this.min = r.m_flMinLength ?? 0; this.max = r.m_flMaxLength ?? 2000;
-    this.radiusScale = number(r.m_flRadiusScale, 1); this.tail = number(r.m_flTailAlphaScale, 1); this.head = number(r.m_flHeadAlphaScale, 1); this.ignoreDT = r.m_bIgnoreDT;
+    this.radiusScale = number(r.m_flRadiusScale, 1); this.alphaScale = number(r.m_flAlphaScale, 1); this.tail = number(r.m_flTailAlphaScale, 1); this.head = number(r.m_flHeadAlphaScale, 1); this.ignoreDT = r.m_bIgnoreDT;
     this.lengthScale = r.m_flLengthScale ?? 1; this.fadeIn = r.m_flLengthFadeInTime ?? 0; this.ratio = r.m_flConstrainRadiusToLengthRatio ?? 1; this.shift = r.m_flForwardShift ?? 0;
     const tc = r.m_vecTexturesInput?.[0]?.m_TextureControls; this.flipV = tc && number(tc.m_flFinalTextureScaleV, 1)() < 0; this.rate = r.m_flAnimationRate ?? 0.1; this.type = r.m_nAnimationType;
     this.seen = lib.options.distanceFade ? visibility(r) : null; this.light = lightOf(r, lib);
@@ -1831,7 +1832,7 @@ class TrailRenderer {
     for (const p of ps) {
       const diff = p.prev.clone().sub(p.pos), dl = diff.length(); if (dl < 1e-6) continue; const dir = diff.divideScalar(dl);
       let len = this.lengthScale * p.trail * dl * oneOverDt; if (this.fadeIn > 0) len *= Math.min(1, p.age / this.fadeIn); len = Math.min(this.max, Math.max(this.min, len)); if (len <= 0) continue;
-      const hw = Math.min(p.radius * this.radiusScale(p, s), this.ratio * len), a = p.alpha * p.alpha2 * (this.seen ? this.seen(eye.distanceTo(p.pos)) : 1); if (hw <= 0 || a < 1 / 255) continue;
+      const hw = Math.min(p.radius * this.radiusScale(p, s), this.ratio * len), a = p.alpha * p.alpha2 * this.alphaScale(p, s) * (this.seen ? this.seen(eye.distanceTo(p.pos)) : 1); if (hw <= 0 || a < 1 / 255) continue;
       const center = p.pos.clone().addScaledVector(dir, len * (0.5 - this.shift)), V = dir.clone().multiplyScalar(len / 2);
       let U = dir.clone().cross(eye.clone().sub(p.pos)); if (U.lengthSq() < 1e-8) U = dir.clone().cross(new THREE.Vector3(0, 0, 1)); U.normalize().multiplyScalar(hw);
       const f = sheetFrame(this.info, p, this.rate, this.type); let uv = f ? f.a : FULL, uv2 = f ? f.b : FULL;
@@ -1846,7 +1847,7 @@ class TrailRenderer {
 class RopeRenderer {
   dispose() { this.batch.dispose(); }
   constructor(r, lib, sim) {
-    const t = lib.texture(r); this.batch = new QuadBatch(lib.group, t, r, sim.maxParticles); this.radiusScale = number(r.m_flRadiusScale, 1);
+    const t = lib.texture(r); this.batch = new QuadBatch(lib.group, t, r, sim.maxParticles); this.radiusScale = number(r.m_flRadiusScale, 1); this.alphaScale = number(r.m_flAlphaScale, 1);
     this.vWorld = r.m_flTextureVWorldSize ?? 10; this.vScroll = r.m_flTextureVScrollRate ?? 0; this.info = t.info;
   }
   update(ps, s, camera, gi) {
@@ -1856,7 +1857,7 @@ class RopeRenderer {
       const p = pts[i], q = pts[i + 1], dir = q.pos.clone().sub(p.pos), len = dir.length(); if (len < 1e-4) continue; dir.divideScalar(len);
       const sp = dir.clone().cross(eye.clone().sub(p.pos)).normalize().multiplyScalar(p.radius * this.radiusScale(p, s)), sq = dir.clone().cross(eye.clone().sub(q.pos)).normalize().multiplyScalar(q.radius * this.radiusScale(q, s));
       const v2 = v + len / this.vWorld;
-      b.quad([p.pos.clone().sub(sp), q.pos.clone().sub(sq), q.pos.clone().add(sq), p.pos.clone().add(sp)], [...scaled(this.colorScale, p, s), (p.alpha + q.alpha) / 2], [0, v2, 1, v], [0, v2, 1, v], 0);
+      b.quad([p.pos.clone().sub(sp), q.pos.clone().sub(sq), q.pos.clone().add(sq), p.pos.clone().add(sp)], [...scaled(this.colorScale, p, s), (p.alpha + q.alpha) / 2 * this.alphaScale(p, s)], [0, v2, 1, v], [0, v2, 1, v], 0);
       v = v2;
     }
     b.end();

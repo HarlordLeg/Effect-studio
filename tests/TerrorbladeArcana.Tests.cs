@@ -347,6 +347,10 @@ internal static class TerrorbladeArcanaTests
                 spriteTexture["m_nTextureChannels"].ToString(null) == "SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA",
                 "Dark sprite needs RGB coverage"
             );
+            Check(
+                sprite["m_flAlphaScale"].ToDouble(CultureInfo.InvariantCulture) == 2.5 && renderers.Count == 2,
+                "Dark sprite is not dense enough to read"
+            );
             Console.WriteLine(
                 "[OK] Arcana particle colors, control point multipliers, material bindings, VTEX alpha and mip levels"
             );

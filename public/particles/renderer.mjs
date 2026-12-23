@@ -1,4 +1,5 @@
-import { usesRgbAlpha } from './recolor.mjs';
+import { DARK_LIMIT, usesRgbAlpha } from './recolor.mjs';
+import { hasShapedAlpha } from './shaped-alpha.mjs';
 import { ModelParticleRenderer } from './model-renderer.mjs';
 import { scalar, vector } from './simulation.mjs';
 const vs = `#version 300 es
@@ -195,7 +196,7 @@ export class ParticleRenderer {
           if (!count) continue;
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(0, count * 22));
           gl.bindTexture(gl.TEXTURE_2D, texture);
-          const dark = sim.colorOverride?.every(v => v <= 16 / 255),
+          const dark = sim.colorOverride?.every(v => v <= DARK_LIMIT / 255),
             mode = renderer.m_nOutputBlendMode,
             mod = mode === 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X';
           const channels = renderer.m_vecTexturesInput?.[0]?.m_nTextureChannels;
@@ -205,7 +206,8 @@ export class ParticleRenderer {
               (dark &&
                 !mod &&
                 (mode === 'PARTICLE_OUTPUT_BLEND_MODE_ADD' || Object.hasOwn(renderer, 'm_flAddSelfAmount')) &&
-                usesRgbAlpha(channels))
+                usesRgbAlpha(channels) &&
+                !hasShapedAlpha(path))
           );
           gl.uniform1i(u.Modulate, mod);
           gl.uniform1f(

@@ -1,3 +1,5 @@
+import { hasShapedAlpha } from './shaped-alpha.mjs';
+
 const rgbAlpha = 'SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA';
 export function usesRgbAlpha(channels) {
   return (
@@ -6,22 +8,40 @@ export function usesRgbAlpha(channels) {
     channels === 'SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA'
   );
 }
+// A colour this dark gives no light of its own: it has to cover what lies behind it instead.
+export const DARK_LIMIT = 48;
+const spriteRenderers = ['C_OP_RenderSprites', 'C_OP_RenderTrails', 'C_OP_RenderRopes'],
+  glowModes = ['ADD', 'HALF_BLEND_ADD', 'LIGHTEN'].map(mode => 'PARTICLE_OUTPUT_BLEND_MODE_' + mode);
+function scaleAlpha(renderer, factor) {
+  const old = renderer.m_flAlphaScale;
+  if (old == null) renderer.m_flAlphaScale = factor;
+  else if (typeof old === 'number') renderer.m_flAlphaScale = old * factor;
+  else if (old.m_nType === 'PF_TYPE_LITERAL')
+    renderer.m_flAlphaScale = { ...old, m_flLiteralValue: (old.m_flLiteralValue ?? 1) * factor };
+}
+// The same steps as ParticleRecolor.EnableDarkBlend of the patcher.
 export function enableDarkBlend(root, rgb) {
-  if (Math.max(...rgb) > 16) return;
+  if (Math.max(...rgb) > DARK_LIMIT) return;
+  const second = [];
   for (const renderer of root.m_Renderers ?? []) {
     if (
-      !['C_OP_RenderSprites', 'C_OP_RenderTrails', 'C_OP_RenderRopes'].includes(renderer._class) ||
+      !spriteRenderers.includes(renderer._class) ||
       renderer.m_nOutputBlendMode === 'PARTICLE_OUTPUT_BLEND_MODE_MOD2X'
     )
       continue;
-    const additive = renderer.m_nOutputBlendMode === 'PARTICLE_OUTPUT_BLEND_MODE_ADD';
-    if (additive) delete renderer.m_nOutputBlendMode;
-    if (additive || Object.hasOwn(renderer, 'm_flAddSelfAmount')) {
+    const glow = glowModes.includes(renderer.m_nOutputBlendMode);
+    if (glow) delete renderer.m_nOutputBlendMode;
+    if (glow || Object.hasOwn(renderer, 'm_flAddSelfAmount')) {
       for (const texture of renderer.m_vecTexturesInput ?? [])
-        if (usesRgbAlpha(texture.m_nTextureChannels)) texture.m_nTextureChannels = rgbAlpha;
+        if (usesRgbAlpha(texture.m_nTextureChannels) && !hasShapedAlpha(texture.m_hTexture))
+          texture.m_nTextureChannels = rgbAlpha;
     }
     if (Object.hasOwn(renderer, 'm_flAddSelfAmount')) renderer.m_flAddSelfAmount = 0;
+    // Glows pile up light out of faint cards. As cover, faint cards leave a grey haze: make them denser.
+    scaleAlpha(renderer, glow ? 2.5 : 1.8);
+    if (glow) second.push(structuredClone(renderer));
   }
+  root.m_Renderers?.push(...second);
 }
 
 // Explicit RGB recolor must include later color operators and renderer constants.
@@ -78,7 +98,6 @@ export function forceParticleColor(root, rgb) {
   visit(root);
   root.m_ConstantColor = [...rgb, 255];
   for (const renderer of root.m_Renderers ?? [])
-    if (['C_OP_RenderSprites', 'C_OP_RenderTrails', 'C_OP_RenderRopes'].includes(renderer._class))
-      renderer.m_bStudioRecolor = true;
+    if (spriteRenderers.includes(renderer._class)) renderer.m_bStudioRecolor = true;
   return root;
 }

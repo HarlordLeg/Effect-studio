@@ -1,6 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { forceParticleColor } from '../public/particles/recolor.mjs';
+import { enableDarkBlend, forceParticleColor } from '../public/particles/recolor.mjs';
 import { effectSource, SceneSource } from '../public/viewer/scene-source.mjs';
 const fixture = () => ({
   m_Renderers: [
@@ -66,6 +67,61 @@ test('black sprites darken the background in both recolor preview paths', () => 
     assert.equal(renderer.m_flAddSelfAmount, 0);
     assert.equal(renderer.m_vecTexturesInput[0].m_nTextureChannels, 'SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA');
     assert.equal(renderer.m_vecTexturesInput[1].m_nTextureChannels, 'SPRITECARD_TEXTURE_CHANNEL_MIX_A');
+    // Dense enough to read: a stronger alpha, and the card laid twice.
+    assert.equal(renderer.m_flAlphaScale, 2.5);
+    assert.deepEqual(data.systems[key].m_Renderers[1], renderer);
   }
   assert.equal(data.systems['studio/2/a'].m_Renderers[0].m_nOutputBlendMode, 'PARTICLE_OUTPUT_BLEND_MODE_ADD');
+  assert.equal(data.systems['studio/2/a'].m_Renderers.length, 1);
+});
+
+test('dark grey covers, brighter colours keep glowing, authored smoke only gets denser', () => {
+  const root = (mode, alpha) => ({
+    m_Renderers: [
+      {
+        _class: 'C_OP_RenderSprites',
+        ...(mode ? { m_nOutputBlendMode: 'PARTICLE_OUTPUT_BLEND_MODE_' + mode } : {}),
+        ...(alpha === undefined ? {} : { m_flAlphaScale: alpha })
+      }
+    ]
+  });
+  for (const mode of ['ADD', 'HALF_BLEND_ADD', 'LIGHTEN']) {
+    const def = root(mode);
+    enableDarkBlend(def, [40, 40, 44]);
+    assert.equal(def.m_Renderers[0].m_nOutputBlendMode, undefined);
+    assert.equal(def.m_Renderers.length, 2);
+  }
+  const bright = root('ADD');
+  enableDarkBlend(bright, [90, 90, 90]);
+  assert.deepEqual(bright, root('ADD'));
+  const smoke = root(null, { m_nType: 'PF_TYPE_LITERAL', m_flLiteralValue: 2 });
+  enableDarkBlend(smoke, [0, 0, 0]);
+  assert.equal(smoke.m_Renderers.length, 1);
+  assert.equal(smoke.m_Renderers[0].m_flAlphaScale.m_flLiteralValue, 3.6);
+});
+
+test('a texture shaped by its alpha keeps it, and the patcher holds the same list', async () => {
+  const texture = path => ({
+    m_Renderers: [
+      {
+        _class: 'C_OP_RenderSprites',
+        m_nOutputBlendMode: 'PARTICLE_OUTPUT_BLEND_MODE_ADD',
+        m_vecTexturesInput: [{ m_hTexture: path }]
+      }
+    ]
+  });
+  for (const [path, channels] of [
+    ['materials/particle/softglow_tra.vtex', undefined],
+    ['studio/3/materials/particle/softglow_tra.vtex', undefined],
+    ['materials/particle/blueflare1.vtex', 'SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA']
+  ]) {
+    const def = texture(path);
+    enableDarkBlend(def, [0, 0, 0]);
+    assert.equal(def.m_Renderers[0].m_vecTexturesInput[0].m_nTextureChannels, channels, path);
+  }
+  const packed = async file =>
+    (await readFile(new URL('../' + file, import.meta.url), 'utf8')).match(
+      /[Pp](?:acked|ACKED) = ['"]([0-9a-f]+)['"]/
+    )[1];
+  assert.equal(await packed('patcher/ShapedAlpha.cs'), await packed('public/particles/shaped-alpha.mjs'));
 });

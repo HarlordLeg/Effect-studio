@@ -34,12 +34,51 @@ internal static class ParticleRecolor
         return n.TryGetValue("_class", out var cls) && (cls.ToString(null) is "C_INIT_InitVec" or "C_OP_SetVec");
     }
 
-    // Near-black contributes almost no light in additive mode. Use the renderer's
-    // default alpha blend so the same sprite coverage darkens the background.
-    internal static void EnableDarkBlend(KVObject root, int[] rgb)
+    // A colour this dark gives no light of its own: it has to cover what lies behind it instead.
+    private const int DarkLimit = 48;
+
+    private static bool HasShapedAlpha(KVObject texture, IReadOnlyDictionary<string, string>? sources)
     {
-        if (rgb.Max() > 16 || !root.TryGetValue("m_Renderers", out var renderers) || !renderers.IsArray)
+        if (!texture.TryGetValue("m_hTexture", out var value) || value.ValueType != KVValueType.String)
+            return false;
+        var path = value.ToString(CultureInfo.InvariantCulture);
+        return ShapedAlpha.Has(sources is not null && sources.TryGetValue(path, out var stock) ? stock : path);
+    }
+
+    private static void ScaleAlpha(KVObject renderer, double factor)
+    {
+        if (!renderer.TryGetValue("m_flAlphaScale", out var old))
+        {
+            renderer["m_flAlphaScale"] = new KVObject(factor);
             return;
+        }
+        if (old.IsArray)
+            return;
+        if (!old.IsCollection)
+        {
+            renderer["m_flAlphaScale"] = new KVObject(old.ToDouble(CultureInfo.InvariantCulture) * factor);
+            return;
+        }
+        if (!old.TryGetValue("m_nType", out var type) || type.ToString(null) != "PF_TYPE_LITERAL")
+            return;
+        var literal = old.TryGetValue("m_flLiteralValue", out var value)
+            ? value.ToDouble(CultureInfo.InvariantCulture)
+            : 1d;
+        old["m_flLiteralValue"] = new KVObject(literal * factor);
+    }
+
+    // Near-black contributes almost no light in the glow modes. Use the renderer's
+    // default alpha blend so the same sprite coverage darkens the background.
+    // sources: the stock path of each texture that was already given another one.
+    internal static void EnableDarkBlend(
+        KVObject root,
+        int[] rgb,
+        IReadOnlyDictionary<string, string>? sources = null
+    )
+    {
+        if (rgb.Max() > DarkLimit || !root.TryGetValue("m_Renderers", out var renderers) || !renderers.IsArray)
+            return;
+        var second = new List<KVObject>();
         foreach (var renderer in renderers.Values)
         {
             if (
@@ -50,13 +89,17 @@ internal static class ParticleRecolor
             var mode = renderer.TryGetValue("m_nOutputBlendMode", out var blend) ? blend.ToString(null) : null;
             if (mode == "PARTICLE_OUTPUT_BLEND_MODE_MOD2X")
                 continue;
-            var additive = mode == "PARTICLE_OUTPUT_BLEND_MODE_ADD";
+            var glow =
+                mode
+                    is "PARTICLE_OUTPUT_BLEND_MODE_ADD"
+                        or "PARTICLE_OUTPUT_BLEND_MODE_HALF_BLEND_ADD"
+                        or "PARTICLE_OUTPUT_BLEND_MODE_LIGHTEN";
             var addSelf = renderer.ContainsKey("m_flAddSelfAmount");
-            if (additive)
+            if (glow)
                 renderer.Remove("m_nOutputBlendMode");
             // Additive sprites can store the silhouette in RGB with opaque alpha.
             if (
-                (additive || addSelf)
+                (glow || addSelf)
                 && renderer.TryGetValue("m_vecTexturesInput", out var textures)
                 && textures.IsArray
             )
@@ -69,14 +112,25 @@ internal static class ParticleRecolor
                                 is "SPRITECARD_TEXTURE_CHANNEL_MIX_RGB"
                                     or "SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA"
                         )
+                        && !HasShapedAlpha(texture, sources)
                     )
                         texture["m_nTextureChannels"] = new KVObject("SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA");
             if (addSelf)
                 renderer["m_flAddSelfAmount"] = new KVObject(0d);
+            // Glows pile up light out of faint cards. As cover, faint cards leave a grey haze: make them denser.
+            ScaleAlpha(renderer, glow ? 2.5 : 1.8);
+            if (glow)
+                second.Add(MapWeather.Clone(renderer));
         }
+        foreach (var renderer in second)
+            renderers.Add(renderer);
     }
 
-    internal static void Apply(KVObject root, int[] rgb)
+    internal static void Apply(
+        KVObject root,
+        int[] rgb,
+        IReadOnlyDictionary<string, string>? sources = null
+    )
     {
         void Visit(KVObject node)
         {
@@ -158,7 +212,7 @@ internal static class ParticleRecolor
                 node["m_flAddSelfAmount"] = new KVObject(0d);
         }
         Visit(root);
-        EnableDarkBlend(root, rgb);
+        EnableDarkBlend(root, rgb, sources);
         root["m_ConstantColor"] = Bytes(rgb);
         root["m_ConstantColor"].Add(new KVObject(255));
     }
