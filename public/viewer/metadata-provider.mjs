@@ -1,5 +1,14 @@
 // Shared by the public scene and admin scene. Authentication stays with api().
-export function createViewerMetadataProvider(api, getHero) {
+import { createModelMetadata } from './model-metadata.mjs';
+
+// The published metadata places effects and items by itself; the server adds the native materials. A preview
+// waits this long for them, not for a server that is away.
+const SERVER_WAIT = 8000;
+export function createViewerMetadataProvider(
+  api,
+  getHero,
+  { published = createModelMetadata(), wait = SERVER_WAIT } = {}
+) {
   const cache = new Map();
   let particleBindings = {};
   return async ({ heroId, models, preferred = [] }) => {
@@ -15,12 +24,9 @@ export function createViewerMetadataProvider(api, getHero) {
       // attachments belong to the actual item, not to that base-slot filename.
       if (!info.modelExplicit && item?.model && (!info.model || same(info.model, hero?.defaultSlotModels?.[item.slot])))
         info.model = item.model;
-      if (
-        !info.modelExplicit &&
-        info.itemId === 'arcana:windrunner:body' &&
-        (!info.model || same(info.model, hero?.model))
-      )
-        info.model = 'models/items/windrunner/windrunner_arcana/wr_arcana_base.vmdl_c';
+      // The published arcana scenes name these parts after the stock models they replace.
+      const part = info.modelExplicit ? null : await published.arcanaPart(info.itemId);
+      if (part) info.model = part;
       if (!info.model)
         info.model =
           info.owner === 'hero'
@@ -33,23 +39,43 @@ export function createViewerMetadataProvider(api, getHero) {
         rows.set(key, { model: info.model, recovery });
     }
     const missing = [...rows].filter(([key]) => !cache.has(key));
+    const own = {};
+    for (const path of new Set(models.map(info => info.model).filter(Boolean))) {
+      const row = await published.model(path);
+      if (row) own[path] = row;
+    }
+    const ownParticles = await published.particles();
     let warnings = [];
     if (missing.length) {
-      const data = await api('/api/model-metadata', {
+      const request = api('/api/model-metadata', {
         models: missing.map(([, r]) => r.model),
         animationModels: missing.filter(([, r]) => r.recovery).map(([, r]) => r.model),
         preferred
+      }).then(data => {
+        warnings = data.warnings ?? [];
+        particleBindings = data.particleBindings ?? particleBindings;
+        for (const [key, row] of missing) if (data.models?.[row.model]) cache.set(key, data.models[row.model]);
+        while (cache.size > 48) cache.delete(cache.keys().next().value);
       });
-      warnings = data.warnings ?? [];
-      particleBindings = data.particleBindings ?? particleBindings;
-      for (const [key, row] of missing) if (data.models?.[row.model]) cache.set(key, data.models[row.model]);
-      while (cache.size > 48) cache.delete(cache.keys().next().value);
+      // With no published row at all the server is the only source, and its error the viewer's to report.
+      if (!Object.keys(own).length) await request;
+      else {
+        let timer;
+        await Promise.race([
+          request.catch(error => warnings.push('Метаданные креплений: ' + error.message)),
+          new Promise(done => (timer = setTimeout(done, wait)))
+        ]);
+        clearTimeout(timer);
+      }
     }
     return {
-      particleBindings,
-      models: Object.fromEntries(
-        [...rows].filter(([key]) => cache.has(key)).map(([key, row]) => [row.model, cache.get(key)])
-      ),
+      particleBindings: { ...ownParticles, ...particleBindings },
+      models: {
+        ...own,
+        ...Object.fromEntries(
+          [...rows].filter(([key]) => cache.has(key)).map(([key, row]) => [row.model, cache.get(key)])
+        )
+      },
       warnings
     };
   };

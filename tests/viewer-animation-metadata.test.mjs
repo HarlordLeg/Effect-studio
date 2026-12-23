@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { sceneAnimations, sourceModel } from '../public/viewer/scene-animations.mjs';
 import { SceneSource, writeGlb } from '../public/viewer/scene-source.mjs';
+import { createModelMetadata } from '../public/viewer/model-metadata.mjs';
 import { ViewerMetadata } from '../lib/viewer-metadata.mjs';
 test('native loadout activity wins over a flying idle; loop and additive flags come from sequence metadata', () => {
   const result = sceneAnimations(
@@ -148,7 +149,10 @@ test('legacy Windranger arcana exports request attachment metadata from the real
         )
       };
     },
-    () => hero
+    () => hero,
+    {
+      published: createModelMetadata(async url => ({ ok: true, json: async () => JSON.parse(fs.readFileSync(url)) }))
+    }
   );
   const models = [
     { owner: 'hero', itemId: 'arcana:windrunner:body', model: hero.model, metadata: {}, animations: [] },

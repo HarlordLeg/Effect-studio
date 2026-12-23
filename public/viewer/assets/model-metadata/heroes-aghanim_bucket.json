@@ -1,0 +1,1 @@
+{"models/heroes/aghanim_bucket/aghanim_bucket.vmdl_c":{"attachments":{"attach_hitloc":[["face_0"],[[0,0,0]],[[0,0,0,1]],[1],0],"attach_attack1":[["face_0"],[[0,0,0]],[[0,0,0,1]],[1],0]},"sequences":[["disabled_anim",1,"ACT_DOTA_DISABLED","aghs_lab_2021"],["victory_start_anim",0,"ACT_DOTA_VICTORY_START","aghs_lab_2021"],["victory_anim",1,"ACT_DOTA_VICTORY","aghs_lab_2021"]]}}

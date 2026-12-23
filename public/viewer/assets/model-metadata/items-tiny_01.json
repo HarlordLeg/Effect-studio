@@ -1,0 +1,1 @@
+{"models/items/tiny_01/tiny_haunted_tree.vmdl_c":{"attachments":{"attach_crystal":[["Tree_1"],[[0.00001,139.99999,0]],[[0,0,0,1]],[1],0]},"sequences":[["tiny_tree_idle",1,"ACT_DOTA_IDLE"]],"activities":[["ALL","dryad_tree"]]}}
