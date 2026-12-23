@@ -6,6 +6,19 @@ import { editorMeshMatches } from './editor-focus.mjs';
 import { SceneDocument } from './scene-document.mjs';
 import { SceneSource, effectSource } from './scene-source.mjs';
 const cancelled = () => Object.assign(Error('Просмотр отменён'), { name: 'AbortError' });
+// The loadout page's light, camera and size of each hero (tools/build-hero-stages.mjs).
+let stages = null;
+async function heroStage(id) {
+  stages ??= fetch(new URL('./assets/hero-stages.json', import.meta.url))
+    .then(response => (response.ok ? response.json() : {}))
+    .catch(() => {
+      stages = null;
+      return {};
+    });
+  const rows = await stages,
+    key = [id, String(id).replace(/_persona\d$/, '')].find(k => Object.hasOwn(rows, k));
+  return key ? { key, ...rows[key] } : null;
+}
 export class ModelPreview {
   constructor(canvas, stage, { fetcher = fetch, metadataProvider = null } = {}) {
     this.fetcher = fetcher;
@@ -24,8 +37,9 @@ export class ModelPreview {
       assets: new URL('/', location.href).href,
       controls: true,
       wheel: 'zoom',
-      framing: 'full',
-      bloom: 0.35,
+      framing: 'stage',
+      // The game's hero page has none, and it turned bright effects into white spheres.
+      bloom: false,
       softParticles: true,
       onFrame: dt => this.moveCamera(dt),
       onAfterUpdate: () => this.enforceEditorFocus()
@@ -131,6 +145,8 @@ export class ModelPreview {
       }
       source.manifest.studioPedestal = true;
       source.manifest.id = manifest.heroId ?? 'effect-studio';
+      const stage = await heroStage(manifest.heroId);
+      if (stage) Object.assign(source.manifest, { lighting: stage.lighting, heroScale: stage.heroScale });
       let metadata;
       try {
         metadata = await this.metadataProvider?.({
@@ -157,6 +173,10 @@ export class ModelPreview {
       const loaded = await this.viewer.load(source.source());
       if (!loaded || ticket !== this.generation) throw cancelled();
       this.source?.dispose();
+      if (this.stage)
+        this.stage.style.background = stage
+          ? `#000 url("${new URL('./assets/backdrops/' + stage.key + '.webp', import.meta.url).href}") center / cover`
+          : '';
       this.source = source;
       this.heroId = manifest.heroId;
       this.signature = signature;
@@ -211,6 +231,7 @@ export class ModelPreview {
       for (const [o, visible] of old.meshes) o.visible = visible;
       this.viewer.view.center.copy(old.center);
       this.viewer.view.size = old.size;
+      this.viewer.view.stage = old.stage;
       this.viewer.zoom(old.zoom);
       this.viewer.place();
       this.editorFocusState = null;
@@ -230,6 +251,7 @@ export class ModelPreview {
         meshes: new Map(),
         center: this.viewer.view.center.clone(),
         size: this.viewer.view.size?.clone(),
+        stage: this.viewer.view.stage,
         zoom: this.viewer.view.zoomTarget
       },
       box = new THREE.Box3();
@@ -256,6 +278,7 @@ export class ModelPreview {
     if (!box.isEmpty()) {
       box.getCenter(this.viewer.view.center);
       this.viewer.view.size = box.getSize(new THREE.Vector3());
+      this.viewer.view.stage = null;
       this.viewer.zoom(1);
       this.viewer.place();
     }

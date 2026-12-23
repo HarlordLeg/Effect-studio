@@ -1,4 +1,5 @@
 import {mergeWearableClips} from './wearable-clips.js';
+import {holdRootMotion,rootBones} from './root-motion.js';
 import {activeSkinJoints,attachmentSkinBones,resolveAttachmentOwner} from './skin-joints.js';
 import {particleSurfaceMeshes} from './surface-meshes.js';
 import {snapshotBinding} from '../../../public/viewer/snapshot-bindings.mjs';
@@ -23,7 +24,7 @@ export const DEFAULT_ASSETS = 'https://loadout.nyan.cafe/';
 const BLOOM = 0.35;
 // Light of the loadout page when a hero has no portrait of his own.
 const DEFAULT_LIGHTING = {
-  light: { angles: [50, 145, 0], color: [234, 243, 254], scale: 1.45 }, ambient: { angles: [-27, -114, 24], color: [79, 93, 93], scale: 5 },
+  light: { angles: [50, 145, 0], color: [234, 243, 254], scale: 1.45 }, ambient: { direction: [-27.23, -113.79, 24.22], color: [79, 93, 93], scale: 5 },
   shadow: { color: [56, 56, 56], scale: 5 }, camera: { position: [800, -370, 112] },
 };
 const DRAG = 0.008, WHEEL_TURN = 0.006, EASE = 10, GLIDE = 3.5;
@@ -33,12 +34,15 @@ const toSource = (m) => groupInverse.clone().multiply(m);
 const sourceRotation = new THREE.Matrix4().extractRotation(SOURCE_TO_GLTF);
 // A direction from the game's (pitch, yaw) in its space (x forward from the hero, z up).
 const forward = ([pitch, yaw]) => { const p = THREE.MathUtils.degToRad(pitch), y = THREE.MathUtils.degToRad(yaw); return new THREE.Vector3(Math.cos(p) * Math.cos(y), Math.cos(p) * Math.sin(y), -Math.sin(p)).applyMatrix4(sourceRotation); };
+// A direction the game writes as a vector in its space, turned by yaw degrees about its up axis.
+const along = ([x, y, z], yaw) => { const r = THREE.MathUtils.degToRad(yaw), c = Math.cos(r), s = Math.sin(r); return new THREE.Vector3(x * c - y * s, x * s + y * c, z).normalize().applyMatrix4(sourceRotation); };
 const tint = (c, scale) => new THREE.Color().setRGB(...c.map((v) => v / 255), THREE.SRGBColorSpace).multiplyScalar(scale);
 
 export class HeroViewer {
   // options: controls — true (drag anywhere), 'hero' (only a drag that starts on the hero; the rest
   // goes on to the page) or false; wheel — 'zoom', 'turn' or false; framing — 'hero' (the hero,
-  // with what fits of the pedestal) or 'full' (hero and pedestal whole); pixelRatio; textureScale (1, or
+  // with what fits of the pedestal), 'full' (hero and pedestal whole) or 'stage' (the loadout page's own
+  // camera where the lighting names it, else 'full'); pixelRatio; textureScale (1, or
   // 0.5 by default on phones and machines of 4 GB or less); bloom (its strength, 0.35, or false);
   // assets (where load('pudge') and wear('weapon', 6058) find them: loadout.nyan.cafe by default);
   // onProgress(loaded, total); onAnimation(name). Set paused to stand the hero and his effects still.
@@ -123,7 +127,7 @@ void main() {
     this.unload(); this.parked?.dispose(); this.parked = null;
     this.hero = hero; this.scene.add(hero.lib.group, hero.turntable);
     this.applyLighting(manifest.lighting || DEFAULT_LIGHTING, hero);
-    this.turn.angle = this.turn.target = this.turn.velocity = 0; this.view.zoom = this.view.zoomTarget = 1; this.view.pitch = 0;
+    this.turn.angle = this.turn.target = this.view.stage?.turn ?? 0; this.turn.velocity = 0; this.view.zoom = this.view.zoomTarget = 1; this.view.pitch = this.view.stage?.pitch ?? 0;
     this.fit();
     // Each kinetic gem with the activities it changes (those of the variants with its modifiers).
     const variants = manifest.animations?.variants || [];
@@ -202,11 +206,16 @@ void main() {
   play(name) { const d = this.hero?.play(name) ?? 0; this.options.onAnimation?.(name); return d; }
 
   // The loadout page's light: a key light casting shadows, a directional ambient and a colour for
-  // what lies in shadow. The page turns the hero to face its camera, which stands off to his
-  // right-front: the light is turned by the same angle about the hero, the camera stays in front.
+  // what lies in shadow. The page's camera stands off to the hero's right-front, and the page does not
+  // turn him to it: here the camera stays in front, so the light (and, framed as the page, the hero)
+  // turns by that angle about him.
   applyLighting(l, hero) {
+    // PortraitAmbientDirection is a vector toward the light (client.dll reads it so); older manifests
+    // carry it as angles.
     const [cx, cy] = l.camera?.position || DEFAULT_LIGHTING.camera.position, facing = -THREE.MathUtils.radToDeg(Math.atan2(cy, cx));
-    this.toLight.copy(forward([l.light.angles[0], l.light.angles[1] + facing])).negate(); this.ambientDir.copy(forward([l.ambient.angles[0], l.ambient.angles[1] + facing]));
+    // The portrait camera's field of view is vertical (checked against the game's page, 2026-11-25).
+    this.stageFov = l.camera?.fov ?? 0;
+    this.toLight.copy(forward([l.light.angles[0], l.light.angles[1] + facing])).negate(); this.ambientDir.copy(l.ambient.direction ? along(l.ambient.direction, facing) : forward([l.ambient.angles[0], l.ambient.angles[1] + facing]));
     this.light.uLightColor.value.copy(tint(l.light.color, l.light.scale)); this.light.uAmbientColor.value.copy(tint(l.ambient.color, l.ambient.scale));
     this.light.uAmbientTint.value.copy(tint(l.ambient.color, 1)); this.light.uShadowColor.value.copy(tint(l.shadow.color, l.shadow.scale));
     const { box } = hero, size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3()), r = Math.max(size.x, size.y, size.z) * 0.75 + 0.5;
@@ -217,6 +226,18 @@ void main() {
     const frame = this.options.framing === 'hero' ? hero.heroBox : box, fsize = frame.getSize(new THREE.Vector3());
     this.view.center.copy(frame.getCenter(new THREE.Vector3())); this.view.size = fsize;
     if (this.options.framing === 'hero' && hero.heroBox !== box) { this.view.center.y -= fsize.y * 0.1; this.view.size = fsize.clone().setY(fsize.y * 1.2); }
+    // Desktop preview extension. Where the file gives the page's camera, the view is that camera:
+    // as far from the hero, as high, tilted as much, with its field of view, and the hero turned as much
+    // as the light. Nothing is fitted: what falls outside the panel is cut, as in the game.
+    this.view.stage = null;
+    const cam = l.camera;
+    if (cam?.position && cam?.angles && this.options.framing === 'stage') {
+      const [x, y, z] = cam.position, d = Math.hypot(x, y) * 0.0254, rad = THREE.MathUtils.degToRad;
+      const pitch = rad(((cam.angles[0] + 180) % 360 + 360) % 360 - 180), aside = rad(cam.angles[1]) - Math.atan2(-y, -x);
+      const distance = d / Math.cos(pitch);
+      this.view.center.set(-Math.sin(aside) * d, z * 0.0254 - Math.sin(pitch) * distance, 0);
+      this.view.stage = { distance, pitch, turn: rad(facing) };
+    }
   }
 
   // ---- camera: the framing at any shape of the canvas.
@@ -224,12 +245,15 @@ void main() {
     const { clientWidth: w, clientHeight: h } = this.canvas; if (!w || !h) return;
     this.renderer.setSize(w, h, false); this.camera.aspect = w / h; const size = this.renderer.getDrawingBufferSize(new THREE.Vector2()); this.hdr.setSize(size.x, size.y); this.bloom?.setSize(size.x, size.y);
     if (this.soft) { this.soft.target.setSize(Math.ceil(size.x / 2), Math.ceil(size.y / 2)); SOFT.uSceneSize.value.copy(size); }
-    this.camera.fov = 30; this.camera.updateProjectionMatrix(); this.place();
+    this.camera.fov = this.stageFov || 30; this.camera.updateProjectionMatrix(); this.place();
   }
   place() {
     const { center, size, zoom } = this.view; if (!size) return;
     const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)), tanH = tanV * this.camera.aspect;
-    const depth = Math.max(size.x, size.z) / 2, distance = Math.max((size.y * 0.56) / tanV, (Math.max(size.x, size.z) * 0.6) / tanH) + depth;
+    const depth = Math.max(size.x, size.z) / 2, across = (Math.max(size.x, size.z) * 0.6) / tanH;
+    // The page's camera is for a wide window: a phone's narrow one steps back until the hero fits across.
+    const distance = this.view.stage ? Math.max(this.view.stage.distance, across * 0.8 + depth) : Math.max((size.y * 0.56) / tanV, across) + depth;
+    this.view.distance = distance;
     const pitch = this.view.pitch || 0; this.camera.position.set(center.x, center.y + Math.sin(pitch) * distance / zoom, center.z + Math.cos(pitch) * distance / zoom); this.camera.lookAt(center.x, center.y, center.z);
     this.camera.near = Math.max(0.05, distance / zoom / 50); this.camera.far = distance * 10; this.camera.updateProjectionMatrix(); this.camera.updateMatrixWorld();
     const view = this.camera.matrixWorldInverse;
@@ -275,12 +299,13 @@ void main() {
   rotate(angle, { relative = false } = {}) { this.turn.target = relative ? this.turn.target + angle : angle; this.turn.velocity = 0; }
   zoom(value) { this.view.zoomTarget = THREE.MathUtils.clamp(value, 0.6, 3); }
 
-  // Two seconds of frames under forty a second mean the double size is too much here.
+  // Two spells of two seconds under forty frames a second mean the double size is too much here (one alone may be a hero loading).
   pace(real) {
     const p = this.pacing; if (p.done || real >= 0.1) return;
     p.seconds += real; p.frames++;
     if (p.seconds < 2) return;
-    if (p.frames / p.seconds < 40) { p.done = true; this.renderer.setPixelRatio(p.own); this.fit(); }
+    p.slow = p.frames / p.seconds < 40 ? (p.slow ?? 0) + 1 : 0;
+    if (p.slow > 1) { p.done = true; this.renderer.setPixelRatio(p.own); this.fit(); }
     p.seconds = p.frames = 0;
   }
 
@@ -474,6 +499,8 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
     worn.set(name, current);
     putOn(current);
   }
+  // Desktop preview extension: the hero at his LoadoutScale, as the loadout page shows him.
+  if (manifest.heroScale > 0) root.scale.multiplyScalar(manifest.heroScale);
   const turntable = new THREE.Group(); turntable.add(root); if (loaded.pedestal) turntable.add(loaded.pedestal.scene);
   // The hero's other forms and summons (Lone Druid's bear, Dragon Knight's dragon): whole models of
   // their own, each on its own clip held in place, put beside him once his pose is known (below).
@@ -481,7 +508,7 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
     const m = loaded[c.owner]; if (!m) return null;
     const usable = m.animations.filter((x) => x.name && !x.name.startsWith('@') && x.name !== 'bindPose');
     const clip = usable.find((x) => x.name === c.clip) || usable[0], mixer = new THREE.AnimationMixer(m.scene);
-    if (clip) mixer.clipAction(clip).play();
+    if (clip) { holdRootMotion(clip, rootBones(m.scene)); mixer.clipAction(clip).play(); }
     turntable.add(m.scene);
     return { ...c, scene: m.scene, mixer };
   }).filter(Boolean);
@@ -523,7 +550,8 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
   }
   const a = manifest.animations || {}, list = (a.list?.length ? [...a.list, ...[...clips.keys()].filter(name=>!a.list.some(x=>x.name===name)).map(name=>({name,loop:/(?:idle|run|walk|loadout)/i.test(name)}))] : [...clips.keys()].map((name) => ({ name,loop:/(?:idle|run|walk|loadout)/i.test(name) }))).filter((x) => clips.has(x.name));
   for (const item of list) if (item.additive) clips.get(item.name).blendMode = THREE.AdditiveAnimationBlendMode;
-  const action = (name) => { const c = clips.get(name); return c ? mixer.clipAction(c) : null; };
+  const restBones = rootBones(root), held = new Set();
+  const action = (name) => { const c = clips.get(name); if (!c) return null; if (!held.has(c)) { held.add(c); holdRootMotion(c, restBones); } return mixer.clipAction(c); };
   const idleName = clips.has(a.idle) ? a.idle : list[0]?.name;
   const idle = idleName ? action(idleName) : null; let current = idle, currentName = idleName;
   const loops = new Set(list.filter((x) => x.loop).map((x) => x.name)); if (idleName) loops.add(idleName);
@@ -623,7 +651,7 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
       const usable=source.animations.filter(c=>c.name!=='bindPose'&&!c.name.startsWith('@'));
       const named = usable.map((c) => [c, tail(c.name)]).sort((a, b) => b[1] - a[1])[0];
       const clip = named && named[1] >= 2 ? named[0] : usable.find((c) => c.name === info.clips?.[activity||'ACT_DOTA_IDLE']) || usable.find(c=>/(^|[_/])(idle|loop)([_/]|$)/i.test(c.name)) || usable[0] || null;
-      return { scene, clip, materials: own };
+      return { scene, clip, clips: usable, attachments: info.attachments || {}, materials: own };
     },
   };
   // Items' particle textures come with full addresses.
@@ -645,6 +673,8 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
   const model = {
     bones: ((list) => (list.length ? list : [...new Set(Object.values(bones))].filter((b) => b.isBone)))(Object.values(bones).filter((b) => b.name.endsWith('_JNT'))),
     bone: (name) => bones[name.toLowerCase()] || null,
+    // The hero's hitbox sets by name: { bone, min, max } boxes in the bone's space (inches).
+    hitboxes: manifest.hitboxes || {},
     // A point in a bone's own space (inches), in the effects' space.
     boneLocal(name, pos) { const b = bones[name.toLowerCase()]; return b ? pos.clone().multiplyScalar(0.0254).applyMatrix4(b.matrixWorld).applyMatrix4(groupInverse) : pos.clone(); },
     boneMatrix: (b) => toSource(b.matrixWorld.clone()),
@@ -1022,7 +1052,7 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
           const itemManager = new THREE.LoadingManager(), tex = textureOf(new THREE.TextureLoader(itemManager), source.url);
           const scenes = await Promise.all(s.models.map((n) => loader.loadAsync(source.url(m.models[n]))));
           const itemCube = cubeOf(source.url, itemManager);
-          for (const [path, info] of Object.entries(m.fxModels || {})) { const file = source.url(info.file); propModels[file] ||= await loader.loadAsync(file); (manifest.fxModels ||= {})[path] ||= { file, clips: info.clips, materials: m.materials, texture: tex, cube: itemCube }; }
+          for (const [path, info] of Object.entries(m.fxModels || {})) { const file = source.url(info.file); propModels[file] ||= await loader.loadAsync(file); (manifest.fxModels ||= {})[path] ||= { file, clips: info.clips, attachments: info.attachments, materials: m.materials, texture: tex, cube: itemCube }; }
           lib.add({ systems: m.systems, snapshots: m.snapshots, textures: Object.fromEntries(Object.entries(m.textures || {}).map(([k, v]) => [k, { ...v, file: source.url(`fx/${v.file}`) }])) });
           scenes.forEach((sc, i) => dress(sc.scene, m.materials, tex, source.url(''), itemCube, m.skins?.[s.models[i]]?.[(s.skin || 0) - 1]));
           await new Promise((done) => { if (!itemManager.itemsTotal || itemManager.itemsLoaded >= itemManager.itemsTotal) done(); else { itemManager.onLoad = done; itemManager.onError = () => {}; } });

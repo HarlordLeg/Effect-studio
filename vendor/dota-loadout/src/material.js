@@ -62,6 +62,9 @@ export function heroMaterial(m, texture, time, light, cube = null) {
     // along the lookup's colours (tintCycle: speed, by the angle to the eye, only in the mask)
     tTintMask: { value: m.tintMask ? texture(m.tintMask) : BLACK }, uTint: { value: srgb(m.tint?.length === 3 ? m.tint : [1, 1, 1]) },
     tTintLookup: { value: m.tintLookup ? texture(m.tintLookup, true) : BLACK }, uTintCycle: { value: new THREE.Vector3(...(m.tintCycle?.length === 3 ? m.tintCycle : [0, 0, 0])) },
+    // hero.vfx's "blend to full": each mask is at least its g_fl*BlendToFull (heroMasks, then heroSpec order)
+    uFull1: { value: new THREE.Vector4(...(m.blendToFull?.length === 8 ? m.blendToFull.slice(0, 4) : [0, 0, 0, 0])) },
+    uFull2: { value: new THREE.Vector4(...(m.blendToFull?.length === 8 ? m.blendToFull.slice(4) : [0, 0, 0, 0])) },
   };
   // The builder can inherit a prismatic color onto a cosmetic whose glow
   // is painted in the base texture rather than linked to $GemColor.
@@ -98,11 +101,32 @@ export function heroMaterial(m, texture, time, light, cube = null) {
   // zone's light colour; 8 more where the zone asked for it, greys too) and a material per zone
   // [metalness, gloss, shine, rim] in 0-1, -1 for the material's own, and the detail's strength
   // (its mask) per zone the same way.
+  // mode 0 until a paint comes: a material no paint reaches (a particle's model) keeps its colour
   uniforms.uPaintTone = { value: Array.from({ length: 9 }, () => new THREE.Vector4(0, 0, 0, 0)) };
   uniforms.uPaintTo = { value: Array.from({ length: 9 }, () => new THREE.Vector4(0, 0, 0, 0.5)) };
   uniforms.uPaintMat = { value: Array.from({ length: 9 }, () => new THREE.Vector4(-1, -1, -1, -1)) };
   uniforms.uPaintDetail = { value: Array.from({ length: 9 }, () => -1) };
+  uniforms.uPaintDark = { value: Array.from({ length: 9 }, () => new THREE.Vector3(0, 0, 0)) };
+  uniforms.tHandPaint = { value: null };
+  uniforms.uHandOn = { value: 0 };
+  let hand = null;
+  const drawn = (url) => {
+    if (url !== hand) {
+      hand = url;
+      // the drawing before stays up until the new one is read, so a stroke does not blink
+      if (!url) { uniforms.tHandPaint.value?.dispose(); uniforms.tHandPaint.value = null; }
+      else new THREE.TextureLoader().load(url, (t) => {
+        if (url !== hand) return t.dispose();
+        uniforms.tHandPaint.value?.dispose();
+        // as the glTF's own textures: not flipped, its bytes as they are
+        t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        uniforms.tHandPaint.value = t;
+      });
+    }
+    uniforms.uHandOn.value = uniforms.tHandPaint.value ? 1 : 0;
+  };
   material.userData.paint = (p) => {
+    drawn(p?.art ?? null);
     for (let z = 0; z < 9; z++) {
       const t = p?.tones?.[z], m = p?.mats?.[z];
       if (t) uniforms.uPaintTone.value[z].set(t[0], t[1], t[2], t[3]); else uniforms.uPaintTone.value[z].set(0, 0, 0, 0);
@@ -110,6 +134,8 @@ export function heroMaterial(m, texture, time, light, cube = null) {
       uniforms.uPaintDetail.value[z] = m?.[4] ?? -1;
       const to = p?.tos?.[z];
       uniforms.uPaintTo.value[z].set(to?.[0] ?? 0, to?.[1] ?? 0, to?.[2] ?? 0, to?.[3] ?? 0.5);
+      const dark = p?.darks?.[z];
+      uniforms.uPaintDark.value[z].set(dark?.[0] ?? 0, dark?.[1] ?? 0, dark?.[2] ?? 0);
     }
   };
   material.onBeforeCompile = (shader) => {
@@ -121,7 +147,8 @@ uniform sampler2D tExponent, tMasks, tSpec, tDetail, tFresnel, tDiffuseWarp; uni
 uniform float uMetalness, uPreviewLighting;
 uniform mat3 uToSource;${useCube ? '\nuniform samplerCube tCube;' : ''}
 uniform float uGlowMix; uniform vec3 uGlowTint;
-uniform vec4 uPaintTone[9], uPaintMat[9]; uniform float uPaintDetail[9]; uniform vec4 uPaintTo[9];
+uniform sampler2D tHandPaint; uniform float uHandOn;
+uniform vec4 uPaintTone[9], uPaintMat[9]; uniform float uPaintDetail[9]; uniform vec4 uPaintTo[9]; uniform vec3 uPaintDark[9];
 uniform sampler2D tTintMask, tTintLookup; uniform vec3 uTint, uTintCycle;
 vec3 paintHsv(vec3 c) {
   vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
@@ -151,6 +178,16 @@ vec3 studioPaint(vec3 linear, vec2 uv, int zone) {
   bool forced = tone.w > 7.5;
   float mode = forced ? tone.w - 8.0 : tone.w;
   vec3 own = pow(max(linear, vec3(0.0)), vec3(1.0 / 2.2));
+  if (mode > 5.5) {
+    // a set in three colours (paint_recipe.rs trio_pixel): coloured pixels take the accent at
+    // their own brightness, the rest go from the dark colour to the light one
+    vec4 light = uPaintTo[zone];
+    vec3 was = paintHsv(own);
+    float coloured = smoothstep(0.22, 0.48, was.y) * smoothstep(0.04, 0.14, was.z);
+    float lum = clamp((dot(own, vec3(0.299, 0.587, 0.114)) - (light.w - 0.35)) / 0.7, 0.0, 1.0);
+    vec3 hot = paintRgb(vec3(tone.xy, min(1.0, was.z * tone.z)));
+    return pow(mix(mix(uPaintDark[zone], light.rgb, lum), hot, coloured), vec3(2.2));
+  }
   if (mode > 4.5) {
     // a gradient map: the pixel's brightness between the zone's colour and its light one
     vec4 light = uPaintTo[zone];
@@ -166,16 +203,25 @@ vec3 studioPaint(vec3 linear, vec2 uv, int zone) {
   else next = vec3(fract(t.x + (fract(uv.x) + fract(uv.y)) * 0.5), max(hsv.y, 0.6), min(1.0, hsv.z * max(t.z, 0.5) * 1.2));
   return pow(paintRgb(next), vec3(2.2));
 }
+uniform vec4 uFull1, uFull2;
 uniform vec3 uRimColor, uSpecColor, uDetailTint, uLightDir, uLightColor, uAmbientDir, uAmbientColor, uAmbientTint, uShadowColor, uUp;`)
       .replace('#include <opaque_fragment>', `${m.color ? '' : 'vec2 vMapUv = vec2(0.0);'}
 vec4 heroMasks = texture2D(tMasks, vMapUv), heroSpec = texture2D(tSpec, vMapUv);
 ${m.workshopMasks ? `// the game's own masks, in the Workshop's layout: masks 1 R detail, G diffuse warp, B metalness,
-// A self-illumination (only where F_SELF_ILLUM is on); masks 2 R specular, G rim, B tint, A exponent
+// A self-illumination; masks 2 R specular, G rim, B tint, A exponent. hero.vfx has no self-illumination
+// combo: it always mixes towards the albedo by masks 1 A (Invoker Kid's orbs light their faces that way)
 vec4 heroRaw1 = ${m.masks ? 'heroMasks' : 'vec4(0.0)'}, heroRaw2 = ${m.specular ? 'heroSpec' : 'vec4(0.0)'};
-heroMasks = vec4(heroRaw1.r, ${m.selfIllum ? 'heroRaw1.a' : '0.0'}, heroRaw2.g, heroRaw1.g);
-heroSpec = vec4(heroRaw2.r, heroRaw1.b, heroRaw2.b, heroRaw2.a);` : ''}
+heroMasks = vec4(heroRaw1.r, heroRaw1.a, heroRaw2.g, heroRaw1.g);
+heroSpec = vec4(heroRaw2.r, heroRaw1.b, heroRaw2.b, heroRaw2.a);
+// each at least its g_fl*BlendToFull, as hero.vfx takes them (Vengeful Spirit's weapon is detailed all over)
+heroMasks = max(heroMasks, uFull1); heroSpec = max(heroSpec, uFull2);` : ''}
 vec4 heroDetailTex = texture2D(tDetail, vMapUv * uDetailScale + fract(uDetailScroll * uTime));
 // the recolour: each zone's paint and material by how much of the pixel is in it
+// the player's drawing goes into the texture first: the zones, paint and material see it
+if (uHandOn > 0.5) {
+  vec4 hand = texture2D(tHandPaint, vMapUv);
+  diffuseColor.rgb = pow(mix(pow(max(diffuseColor.rgb, vec3(0.0)), vec3(1.0 / 2.2)), hand.rgb, hand.a), vec3(2.2));
+}
 float heroW[9];
 paintWeights(diffuseColor.rgb, heroW);
 vec3 heroOwnColor = diffuseColor.rgb, heroPainted = vec3(0.0);
@@ -217,20 +263,16 @@ float heroShadow = 1.0;
 heroShadow = getShadow(directionalShadowMap[0], directionalLightShadows[0].shadowMapSize, directionalLightShadows[0].shadowIntensity, directionalLightShadows[0].shadowBias, directionalLightShadows[0].shadowRadius, vDirectionalShadowCoord[0]);
 #endif
 float heroHalf = heroNL * 0.5 + 0.5;
-vec3 heroRamp = mix(vec3(heroHalf), texture2D(tDiffuseWarp, vec2(heroHalf, 0.5)).rgb, uDiffuseWarp * heroMasks.a);
+// the warp's row is the warp mask too (hero.vfx samples it at u = lighting, v = masks 1 G)
+vec3 heroRamp = mix(vec3(heroHalf), texture2D(tDiffuseWarp, vec2(heroHalf, heroMasks.a)).rgb, uDiffuseWarp * heroMasks.a);
 vec3 heroDiffuse = heroRamp * heroShadow * uLightColor + clamp(dot(uAmbientDir, normal), 0.0, 1.0) * uAmbientColor + (1.0 - heroShadow) * uShadowColor;
-// The loadout page's backdrop lights a hero from the front and behind; here it is bare, so dark
-// heroes sank into it: a soft fill from the eye and an edge of the ambient colour stand in for it.
-float previewFacing = clamp(dot(normal, heroV), 0.0, 1.0);
-heroDiffuse += uPreviewLighting * 0.45 * previewFacing;
-vec3 previewEdge = uPreviewLighting * pow(1.0 - previewFacing, 4.0) * (0.35 + 0.65 * clamp(dot(normal, uUp) * 0.5 + 0.5, 0.0, 1.0)) * mix(vec3(0.3, 0.42, 0.6), heroBase * 2.0, 0.75) * 0.5;
 // Keep the native metal mask. Without the game's lighting stages, dielectric
 // highlights need a bounded gain, and near-zero exponents gloss entire limbs.
 float dielectricPreview = uPreviewLighting * (1.0 - heroSpec.g);
 float previewExponent = mix(heroExponent, max(heroExponent, 5.0), dielectricPreview);
 float previewGain = mix(uSpecScale, min(uSpecScale, 0.65), dielectricPreview);
 vec3 heroSpecular = clamp(heroNL, 0.0, 1.0) * pow(max(dot(uLightDir, heroR), 0.001), previewExponent) * uLightColor * previewGain * heroSpec.r * mix(heroBase, uSpecColor, heroSpec.b) * max(heroWarp.b, heroSpec.g);
-vec3 heroLit = mix(heroAlbedo * heroDiffuse + heroSpecular, heroSpecular, heroSpec.g * uMetalness) + heroMasks.b * uRimColor * uAmbientTint * max(dot(normal, uUp), 0.0) * heroWarp.r + previewEdge;
+vec3 heroLit = mix(heroAlbedo * heroDiffuse + heroSpecular, heroSpecular, heroSpec.g * uMetalness) + heroMasks.b * uRimColor * uAmbientTint * max(dot(normal, uUp), 0.0) * heroWarp.r;
 ${useCube ? `heroLit += textureCube(tCube, uToSource * inverseTransformDirection(heroR, viewMatrix)).rgb * uCubeScale * ${m.cubeByMetalness ? 'heroSpec.g' : 'heroSpec.r * mix(heroWarp.b, 1.0, heroSpec.g)'} * mix(vec3(1.0), heroBase, max(heroSpec.b, heroSpec.g * heroMetalTint));` : ''}
 ${m.unlit ? 'outgoingLight = heroBase + heroDetailColor * heroDetail;' : DETAIL_OUT[m.detailMode] ?? 'outgoingLight = mix(heroLit, heroAlbedo, clamp(heroDetailTex.a * heroDetail + heroMasks.g, 0.0, 1.0));'}
 ${bakedGlow ? `vec3 paintedGlow = ${m.additive ? 'outgoingLight' : 'heroAlbedo'};

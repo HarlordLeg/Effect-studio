@@ -474,7 +474,12 @@ export function effectSource(scene, entries, { glow = null } = {}) {
           owner: 'fx',
           register: false
         });
-        fxModels[id] = { file, clips };
+        const attachments = {};
+        for (const row of m.attachments ?? []) {
+          const a = normalizeAttachment(row);
+          if (a && row.name) attachments[row.name] = a;
+        }
+        fxModels[id] = { file, clips, attachments };
       }
     const root = remap.get(compiled(packet.root));
     if (!root || !systems[root]) {
