@@ -31,7 +31,9 @@ for (const relative of [
   'hero-pedestal.glb',
   'desktop.cjs',
   'package.json',
-  'config.example.json'
+  'config.example.json',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md'
 ])
   copy(relative);
 // Older installed updaters already copy public, but do not know new root assets.
