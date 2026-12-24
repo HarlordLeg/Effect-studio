@@ -19,10 +19,19 @@ function scaleAlpha(renderer, factor) {
   else if (old.m_nType === 'PF_TYPE_LITERAL')
     renderer.m_flAlphaScale = { ...old, m_flLiteralValue: (old.m_flLiteralValue ?? 1) * factor };
 }
+// The game holds a card's opacity at 1, so past that only more cards make the cover denser.
+// A texture's own alpha is dense enough for two. A shape taken from brightness is several times fainter,
+// and a glow made louder by m_flOverbrightFactor loses that loudness in black: both come back in layers.
+function extraLayers(renderer, glow, ownAlpha) {
+  if (ownAlpha) return glow ? 1 : 0;
+  const old = renderer.m_flOverbrightFactor,
+    bright = Number((typeof old === 'object' ? old?.m_flLiteralValue : old) ?? 1);
+  return (glow ? 2 : 1) + Math.min(2, Math.max(0, Math.floor(bright + 0.5) - 1));
+}
 // The same steps as ParticleRecolor.EnableDarkBlend of the patcher.
 export function enableDarkBlend(root, rgb) {
   if (Math.max(...rgb) > DARK_LIMIT) return;
-  const second = [];
+  const layers = [];
   for (const renderer of root.m_Renderers ?? []) {
     if (
       !spriteRenderers.includes(renderer._class) ||
@@ -30,18 +39,26 @@ export function enableDarkBlend(root, rgb) {
     )
       continue;
     const glow = glowModes.includes(renderer.m_nOutputBlendMode);
+    let ownAlpha = true;
     if (glow) delete renderer.m_nOutputBlendMode;
     if (glow || Object.hasOwn(renderer, 'm_flAddSelfAmount')) {
       for (const texture of renderer.m_vecTexturesInput ?? [])
-        if (usesRgbAlpha(texture.m_nTextureChannels) && !hasShapedAlpha(texture.m_hTexture))
+        if (usesRgbAlpha(texture.m_nTextureChannels)) {
+          if (hasShapedAlpha(texture.m_hTexture)) {
+            // MIX_RGB leaves the alpha out, and the card would show whole.
+            if (texture.m_nTextureChannels) texture.m_nTextureChannels = 'SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA';
+            continue;
+          }
           texture.m_nTextureChannels = rgbAlpha;
+          ownAlpha = false;
+        }
     }
     if (Object.hasOwn(renderer, 'm_flAddSelfAmount')) renderer.m_flAddSelfAmount = 0;
     // Glows pile up light out of faint cards. As cover, faint cards leave a grey haze: make them denser.
     scaleAlpha(renderer, glow ? 2.5 : 1.8);
-    if (glow) second.push(structuredClone(renderer));
+    for (let left = extraLayers(renderer, glow, ownAlpha); left > 0; left--) layers.push(structuredClone(renderer));
   }
-  root.m_Renderers?.push(...second);
+  root.m_Renderers?.push(...layers);
 }
 
 // Explicit RGB recolor must include later color operators and renderer constants.

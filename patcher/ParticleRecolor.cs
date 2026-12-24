@@ -39,8 +39,9 @@ internal static class ParticleRecolor
 
     private static bool HasShapedAlpha(KVObject texture, IReadOnlyDictionary<string, string>? sources)
     {
+        // Without a texture the game draws its own base_sprite: a white card cut out by its alpha.
         if (!texture.TryGetValue("m_hTexture", out var value) || value.ValueType != KVValueType.String)
-            return false;
+            return true;
         var path = value.ToString(CultureInfo.InvariantCulture);
         return ShapedAlpha.Has(sources is not null && sources.TryGetValue(path, out var stock) ? stock : path);
     }
@@ -67,18 +68,40 @@ internal static class ParticleRecolor
         old["m_flLiteralValue"] = new KVObject(literal * factor);
     }
 
+    // The game holds a card's opacity at 1, so past that only more cards make the cover denser.
+    // A texture's own alpha is dense enough for two. A shape taken from brightness is several times fainter,
+    // and a glow made louder by m_flOverbrightFactor loses that loudness in black: both come back in layers.
+    private static int ExtraLayers(KVObject renderer, bool glow, bool ownAlpha)
+    {
+        if (ownAlpha)
+            return glow ? 1 : 0;
+        var bright = 1d;
+        if (renderer.TryGetValue("m_flOverbrightFactor", out var value))
+        {
+            if (value.IsCollection)
+                bright = value.TryGetValue("m_flLiteralValue", out var literal)
+                    ? literal.ToDouble(CultureInfo.InvariantCulture)
+                    : 1d;
+            else if (!value.IsArray)
+                bright = value.ToDouble(CultureInfo.InvariantCulture);
+        }
+        return (glow ? 2 : 1) + (int)Math.Clamp(Math.Floor(bright + 0.5) - 1, 0, 2);
+    }
+
     // Near-black contributes almost no light in the glow modes. Use the renderer's
     // default alpha blend so the same sprite coverage darkens the background.
     // sources: the stock path of each texture that was already given another one.
+    // small: a puff of a few pixels, such as a footprint, turns into a black block when it is made as dense as the rest.
     internal static void EnableDarkBlend(
         KVObject root,
         int[] rgb,
-        IReadOnlyDictionary<string, string>? sources = null
+        IReadOnlyDictionary<string, string>? sources = null,
+        bool small = false
     )
     {
         if (rgb.Max() > DarkLimit || !root.TryGetValue("m_Renderers", out var renderers) || !renderers.IsArray)
             return;
-        var second = new List<KVObject>();
+        var layers = new List<KVObject>();
         foreach (var renderer in renderers.Values)
         {
             if (
@@ -97,6 +120,7 @@ internal static class ParticleRecolor
             var addSelf = renderer.ContainsKey("m_flAddSelfAmount");
             if (glow)
                 renderer.Remove("m_nOutputBlendMode");
+            var ownAlpha = true;
             // Additive sprites can store the silhouette in RGB with opaque alpha.
             if (
                 (glow || addSelf)
@@ -112,17 +136,28 @@ internal static class ParticleRecolor
                                 is "SPRITECARD_TEXTURE_CHANNEL_MIX_RGB"
                                     or "SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA"
                         )
-                        && !HasShapedAlpha(texture, sources)
                     )
+                    {
+                        if (HasShapedAlpha(texture, sources))
+                        {
+                            // MIX_RGB leaves the alpha out, and the card would show whole.
+                            if (texture.ContainsKey("m_nTextureChannels"))
+                                texture["m_nTextureChannels"] = new KVObject("SPRITECARD_TEXTURE_CHANNEL_MIX_RGBA");
+                            continue;
+                        }
                         texture["m_nTextureChannels"] = new KVObject("SPRITECARD_TEXTURE_CHANNEL_MIX_A_RGBALPHA");
+                        ownAlpha = false;
+                    }
             if (addSelf)
                 renderer["m_flAddSelfAmount"] = new KVObject(0d);
             // Glows pile up light out of faint cards. As cover, faint cards leave a grey haze: make them denser.
+            if (small)
+                continue;
             ScaleAlpha(renderer, glow ? 2.5 : 1.8);
-            if (glow)
-                second.Add(MapWeather.Clone(renderer));
+            for (var left = ExtraLayers(renderer, glow, ownAlpha); left > 0; left--)
+                layers.Add(MapWeather.Clone(renderer));
         }
-        foreach (var renderer in second)
+        foreach (var renderer in layers)
             renderers.Add(renderer);
     }
 

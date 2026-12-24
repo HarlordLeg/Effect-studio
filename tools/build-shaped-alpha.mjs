@@ -1,6 +1,6 @@
-// Writes the list of particle textures whose shape lies in their alpha while their empty part still holds
-// some light. A black recolour takes a sprite's shape from its brightness (public/particles/recolor.mjs,
-// patcher/ParticleRecolor.cs); on these textures that brightness is a visible square, so they keep their alpha.
+// Writes the list of particle textures whose shape lies in their alpha: it is empty along the edges, or the
+// empty part of the picture still holds some light. A black recolour takes a sprite's shape from its brightness (public/particles/recolor.mjs,
+// patcher/ParticleRecolor.cs); on these textures that brightness is a visible square or far fainter than the alpha, so they keep it.
 //   node tools/build-shaped-alpha.mjs <list.json>     a JSON array of "materials/particle/....vtex"
 import { readFile, writeFile } from 'node:fs/promises';
 import { textureKey } from '../public/particles/shaped-alpha.mjs';
