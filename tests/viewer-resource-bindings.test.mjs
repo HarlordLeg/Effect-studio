@@ -158,3 +158,20 @@ test('rigid snapshot fitting belongs to the current wearable and never mutates s
   assert.equal(raw.bone, undefined);
   assert.equal(ordinary.snapshotData(raw), ordinary.snapshotData(raw));
 });
+
+test('points named only by hitbox ride the bone of that name', () => {
+  const raw = {
+      position: [
+        [1, 2, 3],
+        [4, 5, 6]
+      ],
+      hitbox: ['lf_blade', 'lf_blade']
+    },
+    named = normalizeSnapshot(raw);
+  assert.deepEqual(named.skinning, [[['lf_blade', 1]], [['lf_blade', 1]]]);
+  assert.equal(named.byHitbox, true);
+  // Bone weights win, and an incomplete list is not a binding.
+  const weights = [[['rt_blade', 1]], [['rt_blade', 1]]];
+  assert.deepEqual(normalizeSnapshot({ ...raw, skinning: weights }).skinning, weights);
+  assert.equal(normalizeSnapshot({ ...raw, hitbox: ['lf_blade'] }).skinning, undefined);
+});

@@ -37,7 +37,8 @@ def optimize(source,target):
         descriptor=doc['bufferViews'][view];start=descriptor.get('byteOffset',0);original=binary[start:start+descriptor['byteLength']]
         with Image.open(io.BytesIO(original)) as pixels:
             if pixels.mode not in ('RGB','RGBA','L','LA','P'): continue
-            result=io.BytesIO();pixels.save(result,format='WEBP',lossless=index not in colour_images or index in protected_images,quality=90,method=4)
+            # exact: Dota's normal maps have a zero alpha, and WebP empties the colour under one without it.
+            result=io.BytesIO();pixels.save(result,format='WEBP',lossless=index not in colour_images or index in protected_images,quality=90,method=4,exact=True)
         replacement=result.getvalue()
         if len(replacement)>=len(original): continue
         replacements[view]=replacement;image['mimeType']='image/webp';converted.add(index)

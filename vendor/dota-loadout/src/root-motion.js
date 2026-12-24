@@ -52,17 +52,24 @@ export function holdRootMotion(clip, rest) {
   return changed;
 }
 
-/** Where a rig's top bones stand before any clip plays, by uuid and by name: what a clip's tracks call them. */
+/**
+ * Where a rig's top bones stand before any clip plays, by uuid and by name: what a clip's tracks call them.
+ * Under the top one only the bone that carries the body counts. A weapon with a bone of its own there (Drow's
+ * arcana crossbow) rests under the floor and is brought to the hands by the clip: it is not travel.
+ */
 export function rootBones(root) {
   const rest = new Map();
-  root.traverse((node) => {
-    if (!node.isBone) return;
-    let depth = 0;
-    for (let up = node.parent; up?.isBone; up = up.parent) depth++;
-    if (depth > 1) return;
+  const count = (node) => node.children.reduce((sum, child) => sum + count(child), node.isBone ? 1 : 0);
+  const hold = (node) => {
     const place = { x: node.position.x, z: node.position.z };
     rest.set(node.uuid, place);
     rest.set(node.name, place);
+  };
+  root.traverse((node) => {
+    if (!node.isBone || node.parent?.isBone) return;
+    hold(node);
+    const all = count(node);
+    for (const child of node.children) if (child.isBone && count(child) > all / 2) hold(child);
   });
   return rest;
 }

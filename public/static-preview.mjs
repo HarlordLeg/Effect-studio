@@ -25,6 +25,27 @@ export function configureStaticPreview(catalog) {
   catalogData = catalog;
   client = null;
 }
+// The hero in his own gear, for one published without such a scene (Morphling): an item's scene without
+// the item, and the stock part it stood in for from the scene of another slot.
+function stockRecipe(items) {
+  const body = r => r.parts?.find(p => p.role === 'hero')?.key,
+    scenes = Object.values(items).filter(r => !r.entity && r.slot && body(r)),
+    count = new Map();
+  if (!scenes.length) return null;
+  // a body may have an item baked in: the one most scenes share is his own
+  for (const r of scenes) count.set(body(r), (count.get(body(r)) ?? 0) + 1);
+  const common = [...count].sort((a, b) => b[1] - a[1])[0][0],
+    rows = scenes.filter(r => body(r) === common);
+  const parts = rows[0].parts.filter(p => p.role !== 'item'),
+    known = new Set(parts.map(p => p.key)),
+    other = rows.find(r => r.slot !== rows[0].slot);
+  for (const part of other?.parts ?? [])
+    if (part.role === 'default' && !known.has(part.key)) {
+      known.add(part.key);
+      parts.push(part);
+    }
+  return { parts };
+}
 export async function assembleStaticPreview(data, catalog, manifest, load) {
   const inputRows = data.selections ?? [
       {
@@ -119,8 +140,8 @@ export async function assembleStaticPreview(data, catalog, manifest, load) {
     selected = [];
   if (!rows.length && !arcanaRecipe) {
     const id = Object.keys(recipes.items).find(id => id.startsWith('default:'));
-    if (!id) throw Error('Base hero preview has not been prepublished');
-    rows = [{ heroId, itemId: id }];
+    if (!id && !stockRecipe(recipes.items)) throw Error('Base hero preview has not been prepublished');
+    rows = [{ heroId, itemId: id ?? null }];
   }
   if (arcanaRow && data.previewForm === 'demon') {
     if (rows.some(row => row.slot === 'demon' && row.itemId))
@@ -147,6 +168,7 @@ export async function assembleStaticPreview(data, catalog, manifest, load) {
       throw Error('This item needs an arcana refit that has not been prepublished. VPK building remains available.');
     let recipe = arcanaRecipe?.items?.[row.itemId] ?? recipes.items[row.itemId ?? 'default:' + row.slot];
     if (row.styleId != null && recipe?.styles?.[row.styleId]) recipe = recipe.styles[row.styleId];
+    if (!recipe && row.itemId == null) recipe = stockRecipe(recipes.items);
     if (!recipe) throw Error('This item has not been prepublished yet. VPK building remains available.');
     selected.push({ row, recipe });
   }
@@ -162,7 +184,8 @@ export async function assembleStaticPreview(data, catalog, manifest, load) {
   const classify = (part, selection) => {
     const item = hero.items?.find(item => item.id === part.id);
     const legacyDefault = String(part.id ?? '').startsWith('default:');
-    const slot = item?.slot ?? part.slot ?? (legacyDefault ? part.id.slice(8) : undefined);
+    // Such a part is filed under the slot of the item chosen, its own slot is in its name.
+    const slot = item?.slot ?? (legacyDefault ? part.id.slice(8) : part.slot);
     const implicitDefault =
       part.role === 'item' && (item?.isDefault || legacyDefault) && slot !== selection.recipe.slot;
     return { ...part, slot, role: implicitDefault ? 'default' : part.role };
@@ -175,7 +198,9 @@ export async function assembleStaticPreview(data, catalog, manifest, load) {
         s => s.recipe.complexMerge && s.recipe.arcanaHero === heroId && s.recipe.arcanaStyle === arcanaRow.arcana.style
       )
     : null;
-  const body = (arcanaMerged ?? baseSelection).recipe.parts.find(p => p.role === 'hero');
+  // An item with its own body (Ringmaster's Cosmic King) puts it under all the others.
+  const ownBody = arcanaRecipe ? null : selected.find(s => s.recipe.ownBody);
+  const body = (arcanaMerged ?? ownBody ?? baseSelection).recipe.parts.find(p => p.role === 'hero');
   if (!body) throw Error('Published hero geometry is missing');
   // A profile can contain baked-in gear. Do not mix unrelated baked bodies:
   // ordinary merge wearables and persona parts share one common hero GLB.
@@ -234,14 +259,15 @@ export async function assembleStaticPreview(data, catalog, manifest, load) {
     if (recipe.native) {
       const packet = await load(recipe.native);
       for (const entry of packet.effects ?? []) {
-        const owner = hero.items?.find(item => item.id === entry.itemId);
-        if (owner?.isDefault && owner.slot !== recipe.slot) continue;
-        const nativeKey = groupId + ':' + entry.effectId;
+        const owner = classify({ id: entry.itemId, role: 'item' }, { row, recipe }),
+          itemId = owner.role === 'default' ? entry.itemId : groupId;
+        if (owner.role === 'default' && slots.has(owner.slot)) continue;
+        const nativeKey = itemId + ':' + entry.effectId;
         if (seen.has(nativeKey)) continue;
         seen.add(nativeKey);
         effects.push({
           ...entry,
-          itemId: groupId,
+          itemId,
           ...(arcanaColor ? { color: arcanaColor, packet: { ...entry.packet, arcanaRgb: true } } : {})
         });
       }

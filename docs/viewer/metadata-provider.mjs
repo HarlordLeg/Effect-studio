@@ -34,9 +34,10 @@ export function createViewerMetadataProvider(
             : (item?.model ?? (String(info.itemId ?? '').startsWith('models/') ? info.itemId : null));
       if (!info.model?.startsWith('models/')) continue;
       const recovery = info.owner === 'hero' && info.hasSkeleton && !info.animations.length;
-      const key = info.model + '|' + JSON.stringify(recovery ? preferred : null);
-      if (info.metadata?.materialVersion !== 1 || info.metadata?.activities === undefined || recovery)
-        rows.set(key, { model: info.model, recovery });
+      const normals = !!info.blankNormals,
+        key = info.model + '|' + JSON.stringify(recovery ? preferred : null) + (normals ? '|normals' : '');
+      if (!(info.metadata?.materialVersion >= 2) || normals || info.metadata?.activities === undefined || recovery)
+        rows.set(key, { model: info.model, recovery, normals });
     }
     const missing = [...rows].filter(([key]) => !cache.has(key));
     const own = {};
@@ -50,7 +51,8 @@ export function createViewerMetadataProvider(
       const request = api('/api/model-metadata', {
         models: missing.map(([, r]) => r.model),
         animationModels: missing.filter(([, r]) => r.recovery).map(([, r]) => r.model),
-        preferred
+        preferred,
+        normals: missing.some(([, r]) => r.normals)
       }).then(data => {
         warnings = data.warnings ?? [];
         particleBindings = data.particleBindings ?? particleBindings;

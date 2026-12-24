@@ -387,6 +387,55 @@ test('persona loadouts attach each selected wearable once and keep only untouche
   assert.equal(result.effects.length, 2);
   assert.equal(result.effects.at(-1).itemId, 'hat');
 });
+test('default parts of an automaton go by the slot in their name, and keep their effects', async () => {
+  const hero = {
+      id: 'axe_persona1',
+      isPersona: true,
+      items: [
+        { id: 'helm', slot: 'head' },
+        { id: 'axe', slot: 'weapon' }
+      ]
+    },
+    part = (id, slot) => ({ role: 'item', id, key: id, slot }),
+    recipe = (slot, ...ids) => ({
+      slot,
+      parts: [{ role: 'hero', key: 'body' }, ...ids.map(id => part(id, slot))],
+      native: slot
+    }),
+    recipes = {
+      items: {
+        helm: recipe('head', 'helm', 'default:weapon', 'default:back'),
+        axe: recipe('weapon', 'axe', 'default:back')
+      }
+    },
+    // What replaces the default weapon has no effect of it.
+    native = {
+      head: [
+        { itemId: 'default:weapon', effectId: 'native-0' },
+        { itemId: 'default:back', effectId: 'native-0' }
+      ],
+      weapon: [{ itemId: 'default:back', effectId: 'native-0' }]
+    };
+  const show = ids =>
+    assembleStaticPreview(
+      { selections: ids.map(itemId => ({ heroId: hero.id, itemId })) },
+      { heroes: [hero] },
+      { heroes: { [hero.id]: 'r' } },
+      async ref => (ref === 'r' ? recipes : { effects: native[ref] })
+    );
+  const both = await show(['helm', 'axe']);
+  assert.deepEqual(both.parts.map(p => p.key).sort(), ['axe', 'body', 'default:back', 'helm']);
+  assert.deepEqual(
+    both.effects.map(e => e.itemId),
+    ['default:back']
+  );
+  const one = await show(['helm']);
+  assert.deepEqual(one.parts.map(p => p.key).sort(), ['body', 'default:back', 'default:weapon', 'helm']);
+  assert.deepEqual(
+    one.effects.map(e => e.itemId),
+    ['default:weapon', 'default:back']
+  );
+});
 test('different baked merge bodies cannot silently duplicate or discard geometry', async () => {
   const recipes = {
     items: {
@@ -543,4 +592,26 @@ test('legacy default-slot parts keep their own identity beside an Arc Warden hea
   assert.equal(result.parts.filter(p => p.id === 'head').length, 1);
   assert.equal(result.parts.find(p => p.id === 'default:shoulder').role, 'default');
   assert.equal(result.parts.find(p => p.id === 'default:shoulder').slot, 'shoulder');
+});
+test('the item with its own body puts it under the whole set', async () => {
+  const recipe = (slot, body, extra) => ({
+    slot,
+    parts: [
+      { role: 'hero', id: 'ringmaster', key: body },
+      { role: 'item', id: slot, slot, key: slot }
+    ],
+    ...extra
+  });
+  const items = { armor: recipe('armor', 'stock'), head: recipe('head', 'cursed', { ownBody: true }) },
+    catalog = { heroes: [{ id: 'ringmaster', items: [] }] },
+    show = ids =>
+      assembleStaticPreview(
+        { selections: ids.map(id => ({ heroId: 'ringmaster', itemId: id, slot: id })) },
+        catalog,
+        { heroes: { ringmaster: 'hero.json' } },
+        async () => ({ items })
+      );
+  const bodies = async ids => (await show(ids)).parts.filter(p => p.role === 'hero').map(p => p.key);
+  assert.deepEqual(await bodies(['armor', 'head']), ['cursed']);
+  assert.deepEqual(await bodies(['armor']), ['stock']);
 });

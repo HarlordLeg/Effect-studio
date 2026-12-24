@@ -104,7 +104,7 @@ export function forceParticleColor(root, rgb) {
       node.m_ColorMin = bytes(node.m_ColorMin ?? [0, 0, 0, 255]);
       node.m_ColorMax = bytes(node.m_ColorMax ?? [0, 0, 0, 255]);
     }
-    if (isColor && node.m_nCPInput === 15) {
+    if (isColor && (node.m_nCPInput === 15 || /RemapCPtoVector$/.test(node._class ?? ''))) {
       node.m_vOutputMin = vector(rgb, 1);
       node.m_vOutputMax = vector(rgb, 1);
       node.m_nSetMethod = 'PARTICLE_SET_REPLACE_VALUE';

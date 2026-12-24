@@ -17,7 +17,7 @@ internal static class PreviewMetadata
         Embed(target, data);
     }
 
-    internal static JsonNode Describe(Resource resource, IFileLoader? loader = null)
+    internal static JsonNode Describe(Resource resource, IFileLoader? loader = null, bool normals = false)
     {
         if (resource.DataBlock is not Model model)
             throw new InvalidDataException("Not a model");
@@ -75,8 +75,8 @@ internal static class PreviewMetadata
         )!;
         if (loader is not null)
         {
-            data["materials"] = PreviewMaterials.Describe(resource, loader);
-            data["materialVersion"] = 1;
+            data["materials"] = PreviewMaterials.Describe(resource, loader, normals);
+            data["materialVersion"] = 2;
         }
         return data;
     }

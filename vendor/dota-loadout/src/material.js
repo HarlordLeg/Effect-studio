@@ -5,27 +5,26 @@
 // is rebuilt); the fresnel warp gives rim (R) and specular (B) strength by the angle to the eye.
 //   detail      = detail × tint × detail mask × blend, as F_DETAIL says (None, Add, Add Self Illum, Mod2X):
 //   albedo      = colour + detail (Add), colour × mix(1, 2 × detail, detail mask × blend) (Mod2X), or colour
-//   diffuse     = half-Lambert key light (or the diffuse warp's ramp of it, where its mask says) × shadow
+//   diffuse     = half-Lambert key light × shadow (or the diffuse warp's ramp of it, where its mask says)
 //                 + directional ambient + shadow colour in shadow
 //   specular    = N·L × (L·R)^(exponent mask × exponent) × light × scale × specular mask
 //                 × mix(colour, specular colour, tint mask) × max(fresnel B, metalness)
 //   lit         = mix(albedo × diffuse + specular, specular, metalness)
 //                 + rim mask × rim colour × ambient colour × rim scale × max(N·up, 0) × fresnel R
-//               + cube map (F_SPECULAR_CUBE_MAP) of the reflection × scale × specular mask (or metalness),
-//                 off a non-metal only at grazing angles (fresnel B), as Viper's wings and Marci's cloth look
-//                 × mix(1, colour, max(tint mask, metalness)) — a metal reflects in its own colour
-//   out         = mix(lit, albedo, self-illumination) + detail (Add Self Illum: the scrolling fire of
-//                 Terrorblade's items, in his gem's colour over the colour's own, lit)
+//               + cube map (F_SPECULAR_CUBE_MAP) of the reflection × scale, masked and coloured as the
+//                 specular (checked against the game's shader, 2026-12-24), or as it is by metalness
+//   out         = mix(lit, albedo, self-illumination), more of it by the detail's alpha (Add Self
+//                 Illum: the scrolling fire of Terrorblade's items, in his gem's colour)
 import * as THREE from 'three';
 
 const BLACK = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); BLACK.needsUpdate = true;
 const GREY = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1); GREY.needsUpdate = true;
 // F_DETAIL's blends of the detail into the albedo, and what the pixel then is (by mode; other shaders'
 // modes past Mod2X blend as Add with the detail's alpha as self-illumination, as before).
-const DETAIL_ALBEDO = ['vec3 heroAlbedo = heroBase;', 'vec3 heroAlbedo = heroBase + heroDetailColor * heroDetail;', 'vec3 heroAlbedo = heroBase;',
+const DETAIL_ALBEDO = ['vec3 heroAlbedo = heroBase;', 'vec3 heroAlbedo = heroBase + heroDetailColor * heroDetail;', 'vec3 heroAlbedo = heroBase + heroDetailColor * heroDetail;',
   'vec3 heroAlbedo = heroBase * mix(vec3(1.0), 2.0 * heroDetailColor, clamp(heroDetail, 0.0, 1.0));'];
 const DETAIL_OUT = ['outgoingLight = mix(heroLit, heroAlbedo, heroMasks.g);', 'outgoingLight = mix(heroLit, heroAlbedo, heroMasks.g);',
-  'outgoingLight = mix(heroLit, heroAlbedo, heroMasks.g) + heroDetailColor * heroDetail;', 'outgoingLight = mix(heroLit, heroAlbedo, heroMasks.g);'];
+  'outgoingLight = mix(heroLit, heroAlbedo, clamp(heroDetailTex.a * heroDetail + heroMasks.g, 0.0, 1.0));', 'outgoingLight = mix(heroLit, heroAlbedo, heroMasks.g);'];
 const srgb = (c) => new THREE.Color().setRGB(...c, THREE.SRGBColorSpace);
 
 // The game's axes from the scene's (glTF), for looking up the cube maps, which are in the game's.
@@ -36,7 +35,9 @@ const TO_SOURCE = new THREE.Matrix3().setFromMatrix4(new THREE.Matrix4().makeRot
 export function heroMaterial(m, texture, time, light, cube = null) {
   const material = new THREE.MeshPhongMaterial({
     map: m.color ? texture(m.color, true) : null, normalMap: m.normal ? texture(m.normal) : null,
-    alphaMap: m.opacity ? texture(m.opacity) : null, alphaTest: m.alphaTest || 0, transparent: !!(m.translucent || m.additive || m.opacity && !m.alphaTest), depthWrite: !(m.translucent || m.additive || m.opacity && !m.alphaTest), side: THREE.DoubleSide,
+    // the game subtracts the bitangent: its normal maps point the other way down the texture
+    normalScale: new THREE.Vector2(1, -1),
+    alphaMap: m.opacity ? texture(m.opacity) : null, alphaTest: m.alphaTest || 0, transparent: !!(m.translucent || m.additive || m.opacity && !m.alphaTest), depthWrite: !(m.translucent || m.additive || m.opacity && !m.alphaTest), side: m.oneSided ? THREE.FrontSide : THREE.DoubleSide, shadowSide: THREE.DoubleSide,
   });
   // Compatibility for existing glTF PBR color factors.
   if (m.baseColor?.length >= 3) { material.color.setRGB(...m.baseColor.slice(0, 3)); material.opacity = m.baseColor[3] ?? 1; }
@@ -50,7 +51,7 @@ export function heroMaterial(m, texture, time, light, cube = null) {
   // as dark stars).
   if (m.additive) Object.assign(material, { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
   const uniforms = {
-    ...light, tExponent: { value: m.exponent ? texture(m.exponent) : BLACK }, tMasks: { value: m.masks ? texture(m.masks) : BLACK }, tSpec: { value: m.specular ? texture(m.specular) : BLACK },
+    ...light, tExponent: { value: m.exponent ? texture(m.exponent) : BLACK }, tMetal: { value: m.metal && m.partialMasks ? texture(m.metal) : BLACK }, tMasks: { value: m.masks ? texture(m.masks) : BLACK }, tSpec: { value: m.specular ? texture(m.specular) : BLACK },
     tDetail: { value: m.detail ? texture(m.detail, true) : BLACK }, tFresnel: { value: m.fresnel ? texture(m.fresnel) : GREY }, uTime: time,
     uDetailScale: { value: new THREE.Vector2(...(m.detailScale?.length === 2 ? m.detailScale : [1, 1])) }, uDetailScroll: { value: new THREE.Vector2(...(m.detailScroll || [0, 0])) },
     uDetailBlend: { value: m.detailMode ? m.detailBlend ?? 1 : 0 }, uDetailTint: { value: srgb(m.detailTint || [1, 1, 1]) },
@@ -75,8 +76,8 @@ export function heroMaterial(m, texture, time, light, cube = null) {
   // Missing environment lighting must not make the reflective parts black.
   const missingReflection = m.previewLighting && m.expectsReflectionCube;
   uniforms.uMetalness = { value: useCube ? 1 : m.metalnessWithoutCube ?? (missingReflection ? 0.45 : 1) };
-  uniforms.uPreviewLighting = { value: m.previewLighting ? 1 : 0 };
-  material.customProgramCacheKey = () => JSON.stringify([!!m.color, !!m.exponent, !!m.normal, m.detailMode, useCube, !!m.cubeByMetalness, !!m.unlit, bakedGlow, !!m.workshopMasks, !!m.selfIllum, !!m.masks, !!m.specular, !!(m.tint && m.tintMask), !!(m.tintCycle && m.tintLookup)]);
+  uniforms.uPreviewLighting = { value: m.previewLighting && (!m.masks || m.partialMasks) ? 1 : 0 };
+  material.customProgramCacheKey = () => JSON.stringify([!!m.color, !!m.exponent, !!m.normal, m.detailMode, useCube, !!m.cubeByMetalness, !!m.warpSelectsRow, !!m.warpBeforeShadow, !!m.unlit, bakedGlow, !!m.workshopMasks, !!m.partialMasks, !!m.selfIllum, !!m.masks, !!m.specular, !!(m.tint && m.tintMask), !!(m.tintCycle && m.tintLookup)]);
   material.userData.hero = uniforms;
   // The hero's prismatic gem colours the detail (and the specular) of the materials that read it;
   // without one they take their own colour back. hex: '#rrggbb' or null.
@@ -143,7 +144,7 @@ export function heroMaterial(m, texture, time, light, cube = null) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 #define USE_PACKED_NORMALMAP
-uniform sampler2D tExponent, tMasks, tSpec, tDetail, tFresnel, tDiffuseWarp; uniform float uTime, uDetailBlend, uSpecExponent, uSpecScale, uDiffuseWarp, uCubeScale; uniform vec2 uDetailScale, uDetailScroll;
+uniform sampler2D tExponent, tMetal, tMasks, tSpec, tDetail, tFresnel, tDiffuseWarp; uniform float uTime, uDetailBlend, uSpecExponent, uSpecScale, uDiffuseWarp, uCubeScale; uniform vec2 uDetailScale, uDetailScroll;
 uniform float uMetalness, uPreviewLighting;
 uniform mat3 uToSource;${useCube ? '\nuniform samplerCube tCube;' : ''}
 uniform float uGlowMix; uniform vec3 uGlowTint;
@@ -207,6 +208,10 @@ uniform vec4 uFull1, uFull2;
 uniform vec3 uRimColor, uSpecColor, uDetailTint, uLightDir, uLightColor, uAmbientDir, uAmbientColor, uAmbientTint, uShadowColor, uUp;`)
       .replace('#include <opaque_fragment>', `${m.color ? '' : 'vec2 vMapUv = vec2(0.0);'}
 vec4 heroMasks = texture2D(tMasks, vMapUv), heroSpec = texture2D(tSpec, vMapUv);
+${m.partialMasks ? `// from the exported model alone: self-illumination, specular and metalness are there, one to a
+// picture; the detail is left out, the rim follows the specular, tint and exponent stand at their usual
+heroMasks = vec4(0.0, heroMasks.g, heroSpec.r * 0.5, 0.0);
+heroSpec = vec4(heroSpec.r, texture2D(tMetal, vMapUv).b, 1.0, 1.0);` : ''}
 ${m.workshopMasks ? `// the game's own masks, in the Workshop's layout: masks 1 R detail, G diffuse warp, B metalness,
 // A self-illumination; masks 2 R specular, G rim, B tint, A exponent. hero.vfx has no self-illumination
 // combo: it always mixes towards the albedo by masks 1 A (Invoker Kid's orbs light their faces that way)
@@ -225,21 +230,19 @@ if (uHandOn > 0.5) {
 float heroW[9];
 paintWeights(diffuseColor.rgb, heroW);
 vec3 heroOwnColor = diffuseColor.rgb, heroPainted = vec3(0.0);
-float heroMetal = 0.0, heroMetalSet = 0.0, heroShine = 0.0, heroRim = 0.0, heroDetailOwn = 0.0, heroGloss = 0.0, heroGlossSet = 0.0;
+float heroMetal = 0.0, heroShine = 0.0, heroRim = 0.0, heroDetailOwn = 0.0, heroGloss = 0.0, heroGlossSet = 0.0;
 for (int z = 0; z < 9; z++) {
   float wz = heroW[z];
   if (wz < 0.001) continue;
   vec4 pm = uPaintMat[z];
   heroPainted += wz * studioPaint(heroOwnColor, vMapUv, z);
-  heroMetal += wz * (pm.x >= 0.0 ? pm.x : heroSpec.g); heroMetalSet += pm.x >= 0.0 ? wz : 0.0;
+  heroMetal += wz * (pm.x >= 0.0 ? pm.x : heroSpec.g);
   heroShine += wz * (pm.z >= 0.0 ? pm.z : heroSpec.r);
   heroRim += wz * (pm.w >= 0.0 ? pm.w : heroMasks.b);
   heroDetailOwn += wz * (uPaintDetail[z] >= 0.0 ? uPaintDetail[z] : heroMasks.r);
   heroGloss += pm.y >= 0.0 ? wz * pm.y : 0.0; heroGlossSet += pm.y >= 0.0 ? wz : 0.0;
 }
 diffuseColor.rgb = heroPainted;
-// the recolour's metalness is the game's: the reflection in place of the colour, not tinted by it
-float heroMetalTint = 1.0 - heroMetalSet;
 heroSpec.g = heroMetal; heroSpec.r = heroShine; heroMasks.b = heroRim; heroMasks.r = heroDetailOwn;
 ${m.tintMask ? `vec4 heroTintRaw = texture2D(tTintMask, vMapUv); float heroTintMask = max(heroTintRaw.r, max(heroTintRaw.g, heroTintRaw.b));` : 'float heroTintMask = 0.0;'}
 ${m.tint && m.tintMask ? 'diffuseColor.rgb *= mix(vec3(1.0), uTint, heroTintMask);' : ''}
@@ -254,7 +257,7 @@ ${m.tintCycle && m.tintLookup ? `{
 }` : ''}
 vec3 heroBase = diffuseColor.rgb, heroV = normalize(vViewPosition), heroR = reflect(-heroV, normal);
 vec4 heroWarp = texture2D(tFresnel, vec2(clamp(dot(normal, heroV), 0.0, 1.0), 0.5));
-float heroDetail = heroMasks.r * uDetailBlend, heroNL = dot(normal, uLightDir), heroExponent = uSpecExponent * (heroGloss + (1.0 - heroGlossSet) * ${m.exponent ? 'texture2D(tExponent, vMapUv).r' : m.normal ? 'texture2D(normalMap, vNormalMapUv).b' : '1.0'});
+float heroDetail = heroMasks.r * uDetailBlend, heroNL = dot(normal, uLightDir), heroExponent = uSpecExponent * (heroGloss + (1.0 - heroGlossSet) * ${m.exponent ? 'texture2D(tExponent, vMapUv).r' : m.partialMasks ? '0.45' : m.normal ? 'texture2D(normalMap, vNormalMapUv).b' : '1.0'});
 vec3 heroDetailColor = heroDetailTex.rgb * uDetailTint;
 ${bakedGlow && m.detailMode === 2 ? 'heroDetailColor = mix(heroDetailColor, max(heroDetailColor.r, max(heroDetailColor.g, heroDetailColor.b)) * uGlowTint, uGlowMix);' : ''}
 ${DETAIL_ALBEDO[m.detailMode] ?? 'vec3 heroAlbedo = heroBase + heroDetailColor * heroDetail;'}
@@ -264,8 +267,12 @@ heroShadow = getShadow(directionalShadowMap[0], directionalLightShadows[0].shado
 #endif
 float heroHalf = heroNL * 0.5 + 0.5;
 // the warp's row is the warp mask too (hero.vfx samples it at u = lighting, v = masks 1 G)
-vec3 heroRamp = mix(vec3(heroHalf), texture2D(tDiffuseWarp, vec2(heroHalf, heroMasks.a)).rgb, uDiffuseWarp * heroMasks.a);
-vec3 heroDiffuse = heroRamp * heroShadow * uLightColor + clamp(dot(uAmbientDir, normal), 0.0, 1.0) * uAmbientColor + (1.0 - heroShadow) * uShadowColor;
+float heroWarped = uDiffuseWarp${m.warpSelectsRow ? '' : ' * heroMasks.a'};
+vec3 heroRamp = mix(vec3(heroHalf), texture2D(tDiffuseWarp, vec2(heroHalf, heroMasks.a)).rgb, heroWarped);
+// the game warps the light with its shadow in it. The two ends are its own; a soft edge goes straight
+// from one to the other, or the ramp's dark middle draws a line along every shadow
+heroRamp = mix(${m.warpBeforeShadow ? 'vec3(0.0)' : 'texture2D(tDiffuseWarp, vec2(0.0, heroMasks.a)).rgb * heroWarped'}, heroRamp, heroShadow);
+vec3 heroDiffuse = heroRamp * uLightColor + clamp(dot(uAmbientDir, normal), 0.0, 1.0) * uAmbientColor + (1.0 - heroShadow) * uShadowColor;
 // Keep the native metal mask. Without the game's lighting stages, dielectric
 // highlights need a bounded gain, and near-zero exponents gloss entire limbs.
 float dielectricPreview = uPreviewLighting * (1.0 - heroSpec.g);
@@ -273,7 +280,7 @@ float previewExponent = mix(heroExponent, max(heroExponent, 5.0), dielectricPrev
 float previewGain = mix(uSpecScale, min(uSpecScale, 0.65), dielectricPreview);
 vec3 heroSpecular = clamp(heroNL, 0.0, 1.0) * pow(max(dot(uLightDir, heroR), 0.001), previewExponent) * uLightColor * previewGain * heroSpec.r * mix(heroBase, uSpecColor, heroSpec.b) * max(heroWarp.b, heroSpec.g);
 vec3 heroLit = mix(heroAlbedo * heroDiffuse + heroSpecular, heroSpecular, heroSpec.g * uMetalness) + heroMasks.b * uRimColor * uAmbientTint * max(dot(normal, uUp), 0.0) * heroWarp.r;
-${useCube ? `heroLit += textureCube(tCube, uToSource * inverseTransformDirection(heroR, viewMatrix)).rgb * uCubeScale * ${m.cubeByMetalness ? 'heroSpec.g' : 'heroSpec.r * mix(heroWarp.b, 1.0, heroSpec.g)'} * mix(vec3(1.0), heroBase, max(heroSpec.b, heroSpec.g * heroMetalTint));` : ''}
+${useCube ? `heroLit += textureCube(tCube, uToSource * inverseTransformDirection(heroR, viewMatrix)).rgb * uCubeScale * ${m.cubeByMetalness ? 'heroSpec.g' : 'heroSpec.r * max(heroWarp.b, heroSpec.g) * mix(heroBase, uSpecColor, heroSpec.b)'};` : ''}
 ${m.unlit ? 'outgoingLight = heroBase + heroDetailColor * heroDetail;' : DETAIL_OUT[m.detailMode] ?? 'outgoingLight = mix(heroLit, heroAlbedo, clamp(heroDetailTex.a * heroDetail + heroMasks.g, 0.0, 1.0));'}
 ${bakedGlow ? `vec3 paintedGlow = ${m.additive ? 'outgoingLight' : 'heroAlbedo'};
 outgoingLight += (max(paintedGlow.r, max(paintedGlow.g, paintedGlow.b)) * uGlowTint - paintedGlow) * uGlowMix * ${m.additive ? '1.0' : 'heroMasks.g'};` : ''}

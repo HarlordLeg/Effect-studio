@@ -58,7 +58,8 @@ const metadataProvider = async ({ heroId, models, signal, preferred = [] }) => {
     const recovery = info.owner === 'hero' && info.hasSkeleton && !info.animations.length;
     if (
       (info.metadata?.version !== 2 ||
-        info.metadata?.materialVersion !== 1 ||
+        !(info.metadata?.materialVersion >= 2) ||
+        info.blankNormals ||
         info.metadata?.activities === undefined ||
         recovery) &&
       typeof info.model === 'string' &&
@@ -79,7 +80,8 @@ const metadataProvider = async ({ heroId, models, signal, preferred = [] }) => {
       body: JSON.stringify({
         models: missing.map(r => r.model),
         animationModels: missing.filter(r => r.recovery).map(r => r.model),
-        preferred
+        preferred,
+        normals: models.some(info => info.blankNormals)
       })
     });
     const result = await response.json();

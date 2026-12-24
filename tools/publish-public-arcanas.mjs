@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { Builder } from '../lib/build.mjs';
 import { ItemIcons } from '../lib/item-icons.mjs';
 import { adminArcanaChoices } from '../lib/admin-arcanas.mjs';
+import { preparePlanetfallPreview } from '../lib/planetfall-preview.mjs';
 import { publicArcanaIcons, publicArcanaNames } from '../lib/public-arcanas.mjs';
 import { writeStaticFile, atomicJson, publishCatalogIndex } from '../lib/static-viewer.mjs';
 import { replacementTarget } from '../lib/replacement.mjs';
@@ -20,6 +21,7 @@ const {
   hero: selectedHero,
   style: selectedStyle,
   allItems,
+  baseOnly,
   continueOnItemError
 } = parseArcanaPublishArgs(
   process.argv.slice(2),
@@ -117,6 +119,27 @@ try {
           publicArcanaChoices(builder, id, data)
         )
       : publicArcanaChoices(builder, id, data);
+  // Planetfall's parts are merged into the hero for the game. The viewer needs
+  // each of them on its own, or another head takes the totem away with it.
+  async function planetfall(hero, style, item) {
+    const prepared = await preparePlanetfallPreview(
+      builder,
+      { hero },
+      [{ hero, arcana: { style } }, ...(item ? [builder.cosmeticChoice(hero.id, item.id, item.slot)] : [])],
+      path.join(root, 'cache', 'public-planetfall')
+    );
+    const body = choices(hero.id, { style }).find(r => r.item.slot === 'hero_base');
+    return {
+      overlay: prepared.overlay,
+      rows: [
+        {
+          ...body,
+          item: { ...body.item, replacesModel: prepared.hero.model, previewSkin: prepared.hero.previewBodySkin }
+        },
+        ...prepared.rows
+      ]
+    };
+  }
   for (const id of selectedHero ? [selectedHero] : Object.keys(publicArcanaNames)) {
     const hero = builder.catalog.heroes.find(h => h.id === id);
     if (!hero) throw Error('Hero missing: ' + id);
@@ -125,11 +148,15 @@ try {
       const base = choices(id, { style }),
         parts = [],
         effects = [],
-        items = {};
-      await baked(base, async overlay => {
-        for (const row of base) {
-          if (id === 'earthshaker' && row.item.slot !== 'hero_base' && row.item.mergeTarget === row.hero.model)
-            continue;
+        // The arcana itself is exported again; published item variants stay as they are.
+        published = baseOnly
+          ? JSON.parse(fs.readFileSync(path.join(directory, manifest.arcanas[id][String(style)]), 'utf8'))
+          : null,
+        items = published?.items ?? {};
+      const separate = id === 'earthshaker' ? await planetfall(hero, style) : null,
+        withBase = callback => (separate ? callback(separate.overlay) : baked(base, callback));
+      await withBase(async overlay => {
+        for (const row of separate?.rows ?? base) {
           const result = await exportRow(row, overlay, row.item.slot === 'hero_base' ? 'hero' : 'default');
           parts.push(result.part);
           effects.push(...result.effects);
@@ -159,6 +186,8 @@ try {
       // Publish every compatible catalog variant when requested. In particular,
       // prepared SF heads must not be permanently blocked by unpublishedItems.
       for (const item of arcanaPreviewCandidates(hero, arcanaOccupiedSlots(arcanaDefinition(id)))) {
+        // Items published on a body of their own depend on the arcana's parts.
+        if (baseOnly && !(separate && items[item.id]?.complexMerge)) continue;
         let rows;
         try {
           rows = choices(id, { style, items: { [item.slot]: item.id } });
@@ -173,6 +202,19 @@ try {
         if (!refit || (!allItems && refit.item.model === item.model && !refit.item.mergeTarget)) continue;
         console.log('[BUILD ITEM] ' + id + ' / style ' + style + ' / ' + item.id + ' / ' + item.name);
         try {
+          const own = separate && refit.item.mergeTarget ? await planetfall(hero, style, item) : null;
+          if (own) {
+            const row = own.rows.find(r => r.item.id === item.id),
+              result = await exportRow(row, own.overlay, 'item');
+            items[item.id] = arcanaPreviewItemRecipe(
+              hero,
+              style,
+              row.item,
+              result,
+              blob(JSON.stringify({ effects: result.effects }))
+            );
+            continue;
+          }
           await baked(rows, async overlay => {
             const result = await exportRow(
               refit,
@@ -207,6 +249,7 @@ try {
           slot: 'arcana',
           parts,
           items,
+          ...(published?.unpublishedItems ? { unpublishedItems: published.unpublishedItems } : {}),
           native: blob(JSON.stringify({ effects }))
         })
       );

@@ -22,6 +22,7 @@ internal static class Program
         string[]? NativeParticles = null,
         string? ThumbnailTexture = null,
         string[]? MetadataModels = null,
+        bool MetadataNormals = false,
         string[]? MetadataAnimationModels = null,
         string[]? MetadataPreferredAnimations = null,
         string[]? MetadataActivityTags = null,
@@ -39,6 +40,11 @@ internal static class Program
                 Console.WriteLine(
                     "{\"version\":\"1.1.0\",\"heroBodySkinV1\":true,\"skipModel\":true,\"editorParticleExportV1\":true,\"animatedParticleModels\":true}"
                 );
+                return 0;
+            }
+            if (args.Length == 3 && args[0] == "--shared-textures")
+            {
+                SharedTextures.Export(args[1], args[2]);
                 return 0;
             }
             if (args.Length != 1)
@@ -86,7 +92,7 @@ internal static class Program
                     try
                     {
                         using var source = loader.LoadFile(path) ?? throw new FileNotFoundException(path);
-                        models[path] = PreviewMetadata.Describe(source, loader);
+                        models[path] = PreviewMetadata.Describe(source, loader, request.MetadataNormals);
                         if ((request.MetadataAnimationModels ?? []).Contains(path))
                         {
                             try
@@ -252,6 +258,9 @@ internal static class Program
             try
             {
                 exporter.Export(resource, target);
+                var rebound = MeshBindPoses.Restore(resource, target);
+                if (rebound > 0)
+                    Console.WriteLine("Preview: restored the bind pose of " + rebound + " mesh(es)");
                 PreviewMetadata.Write(resource, target, loader);
                 if (!File.Exists(target) || new FileInfo(target).Length < 20)
                     throw new InvalidDataException("GLB export is empty: " + modelPath);

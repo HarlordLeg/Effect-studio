@@ -15,6 +15,14 @@ class StaticTools(unittest.TestCase):
    doc={'asset':{'version':'2.0'},'buffers':[{'byteLength':len(binary)}],'bufferViews':[{'buffer':0,'byteOffset':0,'byteLength':128},{'buffer':0,'byteOffset':128,'byteLength':len(png)}],'accessors':[{'bufferView':0,'componentType':5121,'count':128,'type':'SCALAR'}],'images':[{'bufferView':1,'mimeType':'image/png'}],'textures':[{'source':0}],'materials':[{'normalTexture':{'index':0}}]}
    data=json.dumps(doc).encode();data+=b' '*(-len(data)%4);binary+=b'\0'*(-len(binary)%4);raw=struct.pack('<III',0x46546c67,2,28+len(data)+len(binary))+struct.pack('<II',len(data),0x4e4f534a)+data+struct.pack('<II',len(binary),0x004e4942)+binary
    source=Path(tmp)/'in.glb';target=Path(tmp)/'out.glb';source.write_bytes(raw);optimizer(source,target);result=target.read_bytes();self.assertLess(len(result),len(raw));size=struct.unpack_from('<I',result,12)[0];meta=json.loads(result[20:20+size]);buf=result[28+size:];self.assertEqual(buf[:128],geometry);self.assertEqual(meta['textures'][0]['extensions']['EXT_texture_webp']['source'],0);v=meta['bufferViews'][1];decoded=Image.open(io.BytesIO(buf[v['byteOffset']:v['byteOffset']+v['byteLength']]));self.assertEqual(decoded.tobytes(),image.tobytes())
+ def test_webp_keeps_normals_under_a_zero_alpha(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   # a Dota normal map: every pixel is drawn, none has alpha
+   image=Image.effect_noise((128,128),60).convert('RGB');image.putalpha(0);out=io.BytesIO();image.save(out,format='PNG',compress_level=0);png=out.getvalue();png+=b'\0'*(-len(png)%4)
+   doc={'asset':{'version':'2.0'},'buffers':[{'byteLength':len(png)}],'bufferViews':[{'buffer':0,'byteOffset':0,'byteLength':len(png)}],'images':[{'bufferView':0,'mimeType':'image/png'}],'textures':[{'source':0}],'materials':[{'normalTexture':{'index':0}}]}
+   data=json.dumps(doc).encode();data+=b' '*(-len(data)%4);raw=struct.pack('<III',0x46546c67,2,28+len(data)+len(png))+struct.pack('<II',len(data),0x4e4f534a)+data+struct.pack('<II',len(png),0x004e4942)+png
+   source=Path(tmp)/'in.glb';target=Path(tmp)/'out.glb';source.write_bytes(raw);optimizer(source,target);result=target.read_bytes();size=struct.unpack_from('<I',result,12)[0];meta=json.loads(result[20:20+size]);buf=result[28+size:];self.assertEqual(meta['images'][0]['mimeType'],'image/webp')
+   v=meta['bufferViews'][0];o=v.get('byteOffset',0);decoded=Image.open(io.BytesIO(buf[o:o+v['byteLength']])).convert('RGBA');self.assertEqual(decoded.convert('RGB').tobytes(),image.convert('RGB').tobytes())
 class R2Tools(unittest.TestCase):
  def test_only_assets_uploaded_and_manifest_last(self):
   fake_boto=types.ModuleType('boto3');fake_errors=types.ModuleType('botocore.exceptions')

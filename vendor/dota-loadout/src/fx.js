@@ -26,7 +26,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const saturate = (x) => Math.min(1, Math.max(0, x));
 const remap = (x, a, b) => (b === a ? (x >= b ? 1 : 0) : (x - a) / (b - a));
 const remapClamped = (x, a, b, c, d) => lerp(c, d, saturate(remap(x, a, b)));
-const bias = (x, b) => x / ((1 / b - 2) * (1 - x) + 1);
+const bias = (x, b) => (x <= 0 ? 0 : x >= 1 ? 1 : x / ((1 / b - 2) * (1 - x) + 1));
 // ParticleMath.BiasFromParameter (Source 2 Viewer): the parameter runs from -1 to 1, 0 leaving the
 // value as it is; exponential bias makes it an exponent from 20 down to 0.
 function biasFrom(x, p, type) {
@@ -170,20 +170,49 @@ function number(d, def = 0) {
       return (p) => { let r = varying || !p ? rnd() : hash(p.uid + p.sys.seed, salt); if (biased) r = biasFrom(r, bp, bt);
         const v = lerp(a, b, r); if (!flip) return v; const f = varying || !p ? rnd() : hash(p.uid + p.sys.seed, salt + 37); return f < 0.5 ? -v : v; };
     }
-    case 'PF_TYPE_PARTICLE_FLOAT': case 'PF_TYPE_PARTICLE_INITIAL_FLOAT': { const f = field(d.m_nScalarAttribute, F.Radius); return (p) => map(p ? p.getS(f) : 0); }
+    // Angles are read in degrees, as they are written.
+    case 'PF_TYPE_PARTICLE_FLOAT': case 'PF_TYPE_PARTICLE_INITIAL_FLOAT': { const f = field(d.m_nScalarAttribute, F.Radius), k = ANGLE.has(f) ? 180 / Math.PI : 1; return (p) => map(p ? p.getS(f) * k : 0); }
+    case 'PF_TYPE_PARTICLE_VECTOR_COMPONENT': { const f = field(d.m_nVectorAttribute, F.Color), c = Math.min(2, d.m_nVectorComponent ?? 0); return (p) => map(p ? p.getV(f).getComponent(c) : 0); }
+    case 'PF_TYPE_PARTICLE_SPEED': return (p, s) => map(p && s ? p.pos.distanceTo(p.prev) / (s.prevDt || s.sim.dt || s.sim.maxStep) : 0);
+    case 'PF_TYPE_PARTICLE_NOISE': { const noise = noiseInput(d); return (p, s) => map(noise(p, s)); }
     case 'PF_TYPE_PARTICLE_AGE': return (p) => map(p ? p.age : 0);
     case 'PF_TYPE_PARTICLE_AGE_NORMALIZED': return (p) => map(p ? p.nage : 0);
     case 'PF_TYPE_COLLECTION_AGE': return (p, s) => map(s ? s.age : 0);
     case 'PF_TYPE_CONTROL_POINT_COMPONENT': { const cp = d.m_nControlPoint ?? 0, c = d.m_nVectorComponent ?? 0; return (p, s) => map(s ? s.cp(cp).pos.getComponent(Math.min(2, c)) : 0); }
-    case 'PF_TYPE_PARTICLE_NUMBER': return (p) => map(p ? p.uid : 0);
+    case 'PF_TYPE_CONTROL_POINT_SPEED': { const cp = d.m_nControlPoint ?? 0; return (p, s) => map(s ? s.cpStep(cp).length() / (s.sim.dt || 0.1) : 0); }
+    case 'PF_TYPE_CONTROL_POINT_CHANGE_AGE': { const cp = d.m_nControlPoint ?? 0; return (p, s) => map(s ? s.cpChangeAge(cp) : 0); }
+    case 'PF_TYPE_ENDCAP_AGE': return (p, s) => map(s && s.endedAt !== undefined ? s.age - s.endedAt : 0);
+    case 'PF_TYPE_SNAPSHOT_COUNT': { const cp = d.m_nControlPoint ?? 0; return (p, s) => map(s?.snapshot(cp)?.count ?? 0); }
+    // A particle's place among those alive; normalized, from 0 to 1 since behaviour version 12.
+    case 'PF_TYPE_PARTICLE_NUMBER': { const back = d.m_bReverseOrder === true; return (p, s) => map(p ? (back && s ? s.count - p.index : p.index) : 0); }
+    case 'PF_TYPE_PARTICLE_NUMBER_NORMALIZED': { const back = d.m_bReverseOrder === true;
+      return (p, s) => { if (!p || !s) return map(0); const n = Math.max(1, s.count - (s.sim.version >= 12 ? 1 : 0)); return map(saturate((back ? s.count - 1 - p.index : p.index) / n)); }; }
     default: return () => d.m_flLiteralValue ?? def;
   }
+}
+// Noise at a particle's position (or another of its vectors), or at a control point for the system.
+function noiseInput(d) {
+  const f = field(d.m_nNoiseInputVectorAttribute, F.Position), cp = d.m_nControlPoint ?? 0, lo = d.m_flNoiseOutputMin ?? 0, hi = d.m_flNoiseOutputMax ?? 1, scale = (d.m_flNoiseScale ?? 0.1) * 0.1;
+  const rate = vec(d.m_vecNoiseOffsetRate).multiplyScalar(0.1), offset = d.m_flNoiseOffset ?? 0, octaves = Math.min(4, Math.max(1, d.m_nNoiseOctaves ?? 1)), sum = [1, 1.5, 1.75, 1.875][octaves - 1], modifier = d.m_nNoiseModifier;
+  return (p, s) => {
+    const q = (p ? p.getV(f) : s ? s.cp(cp).pos : new THREE.Vector3()).clone().addScalar(1).multiplyScalar(scale).addScaledVector(rate, s?.age ?? 0).addScalar(offset);
+    let v = 0; for (let i = 0, k = 1; i < octaves; i++, k *= 2) v += value3(q.x * k, q.y * k, q.z * k) / k;
+    v /= sum;
+    if (modifier === 'PF_NOISE_MODIFIER_LINES') v = Math.sin(3 * Math.PI * v) ** 2;
+    else if (modifier === 'PF_NOISE_MODIFIER_CLUMPS') v = 2.5 * Math.abs(v) - 0.5;
+    else if (modifier === 'PF_NOISE_MODIFIER_RINGS') v = (Math.abs(Math.sin(Math.PI * v)) + 0.25) / 1.25;
+    else v = v * 0.5 + 0.5;
+    return lerp(lo, hi, saturate(v));
+  };
 }
 function mapping(d) {
   switch (d.m_nMapType) {
     case 'PF_MAP_TYPE_MULT': { const m = d.m_flMultFactor ?? 0; return (x) => x * m; }
     case 'PF_MAP_TYPE_REMAP': { let [i0, i1, o0, o1] = [d.m_flInput0 ?? 0, d.m_flInput1 ?? 0, d.m_flOutput0 ?? 0, d.m_flOutput1 ?? 0]; if (i0 > i1) [i0, i1, o0, o1] = [i1, i0, o1, o0];
       return (x) => (i0 === i1 ? (x >= i1 ? o1 : o0) : remapClamped(x, i0, i1, o0, o1)); }
+    case 'PF_MAP_TYPE_REMAP_BIASED': { const i0 = d.m_flInput0 ?? 0, i1 = d.m_flInput1 ?? 0, o0 = d.m_flOutput0 ?? 0, o1 = d.m_flOutput1 ?? 0, b = d.m_flBiasParameter ?? 0, type = d.m_nBiasType || 'PF_BIAS_TYPE_STANDARD';
+      return (x) => lerp(o0, o1, biasFrom(saturate(remap(x, i0, i1)), b, type)); }
+    case 'PF_MAP_TYPE_NOTCHED': { const a = d.m_flNotchedRangeMin ?? 0, b = d.m_flNotchedRangeMax ?? 1, inside = d.m_flNotchedOutputInside ?? 1, outside = d.m_flNotchedOutputOutside ?? 0; return (x) => (x >= a && x <= b ? inside : outside); }
     case 'PF_MAP_TYPE_CURVE': return curve(d.m_Curve, d.m_nInputMode === 'PF_INPUT_MODE_LOOPED');
     default: return (x) => x;
   }
@@ -233,6 +262,7 @@ function vector(d, def = [0, 0, 0]) {
       if (!stops.length) return () => new THREE.Vector3(1, 1, 1);
       return (p, s) => { const x = t(p, s); if (x <= stops[0].at) return stops[0].c.clone(); for (let i = 1; i < stops.length; i++) if (x <= stops[i].at) { const a = stops[i - 1], b = stops[i]; return a.c.clone().lerp(b.c, b.at > a.at ? (x - a.at) / (b.at - a.at) : 1); } return stops[stops.length - 1].c.clone(); };
     }
+    case 'PVEC_TYPE_CLOSEST_CAMERA_POSITION': return (p, s) => (s?.sim.root.eye ?? new THREE.Vector3()).clone();
     default: { const v = vec(d.m_vLiteralValue, def); return () => v; }
   }
 }
@@ -266,6 +296,12 @@ function writes(d) {
   switch (d._class) {
     case 'C_INIT_InitFloat': return [field(d.m_nOutputField, F.Radius)];
     case 'C_INIT_InitVec': return [field(d.m_nOutputField, F.Color)];
+    case 'C_INIT_SetAttributeToScalarExpression': return [field(d.m_nOutputField, F.Radius)];
+    case 'C_INIT_SetVectorAttributeToVectorExpression': return [field(d.m_nOutputField, F.Normal)];
+    case 'C_INIT_VelocityFromNormal': case 'C_INIT_InitialVelocityFromHitbox': case 'C_INIT_InitialRepulsionVelocity': return [F.PositionPrevious];
+    case 'C_INIT_LifespanFromVelocity': return [F.LifeDuration];
+    case 'C_INIT_RemapInitialDirectionToCPToVector': return [field(d.m_nFieldOutput, F.Position)];
+    case 'C_INIT_RandomNamedModelMeshGroup': case 'C_INIT_SetHitboxToClosest': case 'C_INIT_ColorLitPerParticle': return [];
     case 'C_INIT_RandomColor': return [field(d.m_nFieldOutput, F.Color)];
     case 'C_INIT_RandomSequence': return [F.SequenceNumber];
     case 'C_INIT_RandomYawFlip': return [F.Yaw];
@@ -273,6 +309,7 @@ function writes(d) {
     case 'C_INIT_NormalAlignToCP': return [F.Normal];
     case 'C_INIT_RemapParticleCountToScalar': case 'C_INIT_DistanceToCPInit': return [field(d.m_nFieldOutput, F.Radius)];
     case 'C_INIT_CreationNoise': case 'C_INIT_InheritFromParentParticles': case 'C_INIT_RemapInitialCPDirectionToRotation': return [field(d.m_nFieldOutput, d._class === 'C_INIT_CreationNoise' ? F.Radius : F.Roll)];
+    case 'C_INIT_Orient2DRelToCP': return [field(d.m_nFieldOutput, F.Yaw)];
     case 'C_INIT_RemapCPOrientationToRotations': return [F.Roll, F.Yaw, F.Pitch];
     case 'C_INIT_InitFromCPSnapshot': { const a = field(d.m_nAttributeToWrite ?? d.m_nAttributeToRead, F.Position); return a === F.Position ? POS : [a]; }
     case 'C_INIT_CreateSequentialPath': case 'C_INIT_CreateSequentialPathV2': case 'C_INIT_CreateAlongPath': return [...POS, F.HitboxOffsetPosition];
@@ -282,6 +319,7 @@ function writes(d) {
     // The emitter counts creation time as written: below behaviour version 6 this one never runs.
     case 'C_INIT_AgeNoise': return [F.CreationTime];
     case 'C_INIT_VelocityFromCP': case 'C_INIT_VelocityRadialRandom': return [F.PositionPrevious];
+    case 'C_INIT_MoveBetweenPoints': return [F.PositionPrevious, F.LifeDuration];
     case 'C_INIT_RemapScalarToVector': case 'C_INIT_RemapTransformToVector': return [field(d.m_nFieldOutput, F.Position), F.PositionPrevious];
     case 'C_INIT_InitFloatCollection': return [field(d.m_nOutputField, F.Radius)];
     case 'C_INIT_RandomVectorComponent': case 'C_INIT_RemapInitialDirectionToTransformToVector': return [field(d.m_nFieldOutput, F.Position)];
@@ -322,8 +360,10 @@ const INIT = {
     const r0 = number(d.m_flInitialRadius), th = number(d.m_flThickness), ppo = number(d.m_flParticlesPerOrbit, -1), s0 = number(d.m_flInitialSpeedMin), s1 = number(d.m_flInitialSpeedMax);
     const even = d.m_bEvenDistribution, tr = transform(d.m_TransformInput, d.m_nControlPointNumber ?? 0), roll = number(d.m_flRoll), pitch = number(d.m_flPitch), yaw = number(d.m_flYaw), rad = Math.PI / 180; let orbit = 0;
     // The ring lies flat in the world (around the control point, not turned with it) unless it is
-    // given a transform; its push outward is horizontal unless m_bXYVelocityOnly is off.
-    const oriented = !!d.m_TransformInput, flat = d.m_bXYVelocityOnly !== false;
+    // given a transform or tilted: the tilt is the point's own (Rectifier's rings stand on the blade).
+    // Its push outward is horizontal unless m_bXYVelocityOnly is off.
+    const tilted = [d.m_flPitch, d.m_flRoll].some((x) => (typeof x === 'number' ? x : x?.m_flLiteralValue ?? 0) !== 0);
+    const oriented = !!d.m_TransformInput || tilted, flat = d.m_bXYVelocityOnly !== false;
     return (p, s) => {
       const per = Math.max(1, ppo(p, s) === -1 ? s.max : ppo(p, s)); const a = even ? ((orbit = (orbit + 1) % per) / per) * Math.PI * 2 : rnd() * Math.PI * 2;
       const local = new THREE.Vector3(Math.cos(a), Math.sin(a), 0).multiplyScalar(r0(p, s)).add(inUnitBall().v.multiplyScalar(th(p, s)));
@@ -372,7 +412,7 @@ const INIT = {
       if (attr !== F.Position) { const values = key && snap.data[key]; if (!values?.length) return; const v = values[p.snap >= 0 ? p.snap % values.length : p.uid % values.length];
         if (Array.isArray(v)) p.setV(out, new THREE.Vector3(...v)); else p.setS(out, v); return; } const i = random ? Math.floor(rnd() * snap.count) : p.uid % snap.count; p.snap = i; p.snapFrom = snap;
       // a bone on a rigid snapshot is only a fitted guess (the .vsnap names none): the CP the effect names wins
-      const inLocal = localCP >= 0 && !snap.rawData.skinning?.some((row) => row?.length);
+      const inLocal = localCP >= 0 && (snap.rawData.byHitbox || !snap.rawData.skinning?.some((row) => row?.length));
       if (inLocal) { p.pos.copy(new THREE.Vector3(...snap.rawData.position[i]).applyMatrix4(s.cp(localCP).matrix())); p.prev.copy(p.pos); return; }
       p.pos.copy(snap.point(i, s.cp(cp).matrix())); p.prev.copy(p.pos); if (snap.data.bone && s.model) p.bone = s.model.bone(snap.boneName()); };
   },
@@ -401,12 +441,6 @@ const GROUND = 0;
 // A control point's orientation, offset by angles in degrees (x pitch, y yaw, z roll: Source's QAngle).
 const angles = (a) => new THREE.Quaternion().setFromEuler(new THREE.Euler(a.z * Math.PI / 180, a.x * Math.PI / 180, a.y * Math.PI / 180, 'ZYX'));
 const qangle = (pitch, yaw, roll) => new THREE.Quaternion().setFromEuler(new THREE.Euler(roll, pitch, yaw, 'ZYX'));
-// A point along a path between two control points, bulged sideways (CPathParameters).
-function pathPoint(params, t, s) {
-  const a = s.cp(params?.m_nStartControlPointNumber ?? 0).pos, b = s.cp(params?.m_nEndControlPointNumber ?? 0).pos, mid = params?.m_flMidPoint ?? 0.5, bulge = params?.m_flBulge ?? 0;
-  const p = a.clone().lerp(b, t); if (bulge) { const dir = b.clone().sub(a), side = dir.clone().cross(new THREE.Vector3(0, 0, 1)); if (side.lengthSq() < 1e-6) side.set(0, 1, 0); p.addScaledVector(side.normalize(), bulge * Math.sin(Math.PI * Math.min(1, t / Math.max(1e-3, mid * 2)))); }
-  return p;
-}
 // ParticlePath (Source 2 Viewer): a quadratic curve from the start control point to the end one. Its
 // middle is m_flMidPoint of the way, pushed along the forward of the start (m_nBulgeControl 1) or end
 // (2) point by m_flBulge of the length (less as the path turns along it), or else by a random offset
@@ -646,6 +680,15 @@ Object.assign(INIT, {
       const v = inUnitBall().v.multiplyScalar(lerp(v0(p, s), v1(p, s), rnd())).add(new THREE.Vector3(lerp(lo.x, hi.x, rnd()), lerp(lo.y, hi.y, rnd()), lerp(lo.z, hi.z, rnd())).applyMatrix3(m3));
       p.vel.add(v); p.prev.addScaledVector(v, -(s.prevDt || s.sim.maxStep)); };
   },
+  // Sends the particle to another point and lets it live just as long as the way takes.
+  C_INIT_MoveBetweenPoints(d) {
+    const v0 = number(d.m_flSpeedMin), v1 = number(d.m_flSpeedMax), spread = number(d.m_flEndSpread), from = number(d.m_flStartOffset), to = number(d.m_flEndOffset), cp = d.m_nEndControlPointNumber ?? 1;
+    return (p, s) => { const e = spread(p, s), way = new THREE.Vector3(lerp(-e, e, rnd()), lerp(-e, e, rnd()), lerp(-e, e, rnd())).add(s.cp(cp).pos).sub(p.pos);
+      const length = way.length(), speed = lerp(v0(p, s), v1(p, s), rnd()); if (length < 1e-6 || speed <= 0) return;
+      way.divideScalar(length); const a = from(p, s), left = Math.max(length - a - to(p, s), 0);
+      p.pos.addScaledVector(way, a); p.life = left / speed; p.vel.copy(way).multiplyScalar(speed);
+      p.prev.copy(p.pos).addScaledVector(way, -speed * (s.prevDt || s.sim.maxStep)); };
+  },
   C_INIT_RemapInitialCPDirectionToRotation(d) {
     const cp = d.m_nCP ?? 0, out = field(d.m_nFieldOutput, F.Roll), off = (d.m_flOffsetRot ?? 0) * Math.PI / 180, comp = d.m_nComponent ?? 0;
     return (p, s) => { const dir = new THREE.Vector3(...[[1, 0, 0], [0, 1, 0], [0, 0, 1]][comp]).applyQuaternion(s.cp(cp).quat); p.setS(out, Math.atan2(dir.y, dir.x) + off); };
@@ -654,6 +697,7 @@ Object.assign(INIT, {
     const a = vec(d.m_OffsetMin), b = vec(d.m_OffsetMax), local = d.m_bLocalCoords, cp = d.m_nControlPointNumber ?? 0, normalize = d.m_bNormalize;
     return (p, s) => { const o = new THREE.Vector3(lerp(a.x, b.x, rnd()), lerp(a.y, b.y, rnd()), lerp(a.z, b.z, rnd())); if (local) o.applyQuaternion(s.cp(cp).quat); p.normal.add(o); if (normalize) p.normal.normalize(); };
   },
+  C_INIT_Orient2DRelToCP(d) { const op = OP.C_OP_Orient2DRelToCP(d); return (p, s) => op([p], 0, s, 1); },
   C_INIT_RemapCPOrientationToRotations(d) { const op = OP.C_OP_RemapCPOrientationToRotations(d); return (p, s) => op([p], 0, s, 1); },
   C_INIT_InheritFromParentParticles(d) {
     const f = field(d.m_nFieldOutput, F.Color), scale = d.m_flScale ?? 1, random = d.m_bRandomDistribution, inc = d.m_nIncrement ?? 1;
@@ -675,6 +719,10 @@ function forwardBasis(forward) {
 }
 const OP = {
   C_OP_Decay: () => (ps) => { for (const p of ps) if (p.age > p.life) p.dead = true; },
+  // Keeps no more than so many: the oldest go, or the newest where it says so.
+  C_OP_DecayMaintainCount(d) { const keep = d.m_nParticlesToMaintain ?? 100, newest = d.m_bKillNewest; return (ps) => {
+    const live = ps.filter((p) => !p.dead); if (live.length <= keep) return;
+    live.sort((a, b) => newest ? a.age - b.age : b.age - a.age); for (const p of live.slice(0, live.length - keep)) p.dead = true; }; },
   // Those shrunk below a radius (1 by default) are gone.
   C_OP_RadiusDecay(d) { const min = d.m_flMinRadius ?? 1; return (ps) => { for (const p of ps) if (p.radius < min) p.dead = true; }; },
   C_OP_BasicMovement(d) {
@@ -755,7 +803,16 @@ const OP = {
     const rate = d.m_Rate ?? 0, freq = d.m_Frequency ?? 1, f = field(d.m_nField, F.Alpha), mult = d.m_flOscMult ?? 2, add = d.m_flOscAdd ?? 0.5;
     return (ps, dt, s, str) => { const v = rate * dt * str * Math.sin(Math.PI * freq * (mult * s.age + add)); for (const p of ps) { let x = p.getS(f) + v; if (f === F.Alpha) x = saturate(x); p.setS(f, x); } };
   },
-  C_OP_NormalLock(d) { return () => {}; },
+  // Turns the normals with the control point, so a ring drawn flat on a blade stays flat on it as the blade swings.
+  C_OP_NormalLock(d) {
+    const cp = d.m_nControlPointNumber ?? 0;
+    let prev = null;
+    return (ps, dt, s, str) => {
+      const now = s.cp(cp).quat.clone(), turn = prev && now.clone().multiply(prev.clone().invert()); prev = now;
+      if (!turn || Math.abs(turn.w) > 1 - 1e-12) return;
+      for (const p of ps) p.normal.applyQuaternion(new THREE.Quaternion().slerp(turn, str * (dt > 0 ? Math.min(p.age, dt) / dt : 1))).normalize();
+    };
+  },
   // A force generator: a pull toward a control point (a push if negative), falling off with distance.
   C_OP_AttractToControlPoint(d) {
     const tr = transform(d.m_TransformInput, d.m_nControlPointNumber ?? 0), amount = number(d.m_fForceAmount, 100), min = number(d.m_fForceAmountMin), useMin = d.m_bApplyMinForce, fall = d.m_fFalloffPower ?? 2, scale = vec(d.m_vecComponentScale, [1, 1, 1]);
@@ -917,6 +974,7 @@ const OP = {
   },
   C_OP_MaxVelocity(d) { const max = d.m_flMaxVelocity ?? 0; return (ps, dt) => { if (max <= 0 || dt <= 0) return; for (const p of ps) { const v = p.pos.clone().sub(p.prev), l = v.length() / dt; if (l > max) p.prev.copy(p.pos).sub(v.multiplyScalar(max / l)); } }; },
   C_OP_ClampScalar(d) { const out = field(d.m_nFieldOutput, F.Radius), lo = number(d.m_flOutputMin), hi = number(d.m_flOutputMax, 1); return (ps, dt, s) => { for (const p of ps) p.setS(out, Math.min(Math.max(p.getS(out), lo(p, s)), hi(p, s))); }; },
+  C_OP_ClampVector(d) { const out = field(d.m_nFieldOutput, F.Position), lo = vector(d.m_vecOutputMin, [0, 0, 0]), hi = vector(d.m_vecOutputMax, [1, 1, 1]); return (ps, dt, s) => { for (const p of ps) p.setV(out, p.getV(out).clone().clamp(lo(p, s), hi(p, s))); }; },
   // Children are on unless an operator turns them off; these are the defaults.
   // Particles faded out below a minimum alpha die (systems without C_OP_Decay end their particles so).
   C_OP_AlphaDecay(d) { const min = d.m_flMinAlpha ?? 0; return (ps) => { for (const p of ps) if (p.alpha <= min && p.age > 0) p.dead = true; }; },
@@ -1000,11 +1058,11 @@ const OP = {
   },
   C_OP_DampenToCP(d) {
     const cp = d.m_nControlPointNumber ?? 0, range = d.m_flRange ?? 100, scale = d.m_flScale ?? 1;
-    return (ps, dt, s) => { const c = s.cp(cp).pos; for (const p of ps) { const dist = p.pos.distanceTo(c); if (dist > range) continue; const k = lerp(1, 1 - scale, 1 - dist / range), step = p.pos.clone().sub(p.prev).multiplyScalar(k); p.prev.copy(p.pos).sub(step); } };
+    return (ps, dt, s) => { const c = s.cp(cp).pos; for (const p of ps) { const dist = p.pos.distanceTo(c); if (dist > range) continue; const k = Math.pow(dist / range, scale), step = p.pos.clone().sub(p.prev).multiplyScalar(k); p.prev.copy(p.pos).sub(step); } };
   },
   C_OP_MaintainSequentialPath(d) {
     const params = d.m_PathParams, n = Math.max(1, d.m_flNumToAssign ?? 100), loop = d.m_bLoop !== false;
-    return (ps, dt, s) => { ps.forEach((p, i) => { const t = p.pathT ?? (n > 1 ? (i % n) / (loop ? n : n - 1) : 0); p.pos.copy(pathPoint(params, t, s)); p.prev.copy(p.pos); }); };
+    return (ps, dt, s) => { ps.forEach((p, i) => { const t = p.pathT ?? (n > 1 ? (i % n) / (loop ? n : n - 1) : 0); p.pos.copy(pathAt(pathValues(params, s), t)); p.prev.copy(p.pos); }); };
   },
   C_OP_Orient2DRelToCP(d) {
     const cp = d.m_nCP ?? 0, off = (d.m_flRotOffset ?? 0) * Math.PI / 180, spin = d.m_flSpinStrength ?? 1, out = field(d.m_nFieldOutput, F.Yaw);
@@ -1122,6 +1180,26 @@ Object.assign(OP, {
   },
   // A particle outside the shell between the two distances from the centre snaps onto it (a negative
   // maximum: no outer shell); its previous position stays, so the snap shows as velocity.
+  // Holds a particle near the path's point it has reached by its age.
+  C_OP_ConstrainDistanceToPath(d) {
+    const params = d.m_PathParameters, min = d.m_fMinDistance ?? 0, max = d.m_flMaxDistance0 ?? 100, late = (v, or) => (v === undefined || v < 0 ? or : v), end = late(d.m_flMaxDistance1, max), mid = late(d.m_flMaxDistanceMid, (max + end) / 2), travel = d.m_flTravelTime ?? 10, tf = d.m_nManualTField;
+    return (ps, dt, s) => { for (const p of ps) { const t = saturate(tf >= 0 ? p.getS(tf) : travel > 0 ? p.age / travel : 1), at = pathAt(pathValues(params, s), t), far = t < .5 ? lerp(max, mid, t * 2) : lerp(mid, end, t * 2 - 1);
+      const off = p.pos.clone().sub(at), l = off.length(), to = Math.max(min, Math.min(l, far)); if (l > 1e-6 ? l !== to : false) p.pos.copy(at).addScaledVector(off, to / l); } };
+  },
+  // A point turned to face another one.
+  C_OP_SetCPOrientationToPointAtCP(d) {
+    const target = d.m_nInputCP ?? 0, out = d.m_nOutputCP ?? 0, k = number(d.m_flInterpolation, 1), flat = d.m_b2DOrientation, away = d.m_bPointAway;
+    return (ps, dt, s) => { const me = s.cp(out), v = s.cp(target).pos.clone().sub(me.pos); if (flat) v.z = 0; if (v.lengthSq() < 1e-8) return; if (away) v.negate();
+      s.override(out, me.pos, me.quat.clone().slerp(forwardBasis(v.normalize()), saturate(k(null, s)))); };
+  },
+  C_OP_OrientTo2dDirection(d) {
+    const out = field(d.m_nFieldOutput, F.Yaw), off = (d.m_flRotOffset ?? 0) * Math.PI / 180, spin = d.m_flSpinStrength ?? 1;
+    return (ps) => { for (const p of ps) { const x = p.pos.x - p.prev.x, y = p.pos.y - p.prev.y; if (x * x + y * y > 1e-10) p.setS(out, lerp(p.getS(out), Math.atan2(y, x) + off, spin)); } };
+  },
+  // Only names the point for the editor.
+  C_OP_ForceControlPointStub: () => () => {},
+  // The map's wind: there is none here.
+  C_OP_ExternalWindForce: () => () => {},
   C_OP_ConstrainDistance(d) {
     const lo = number(d.m_fMinDistance), hi = number(d.m_fMaxDistance, 100), tr = transform(d.m_TransformInput, d.m_nControlPointNumber ?? 0), off = vector(d.m_CenterOffset), global = d.m_bGlobalCenter;
     return (ps, dt, s) => {
@@ -1183,6 +1261,13 @@ Object.assign(OP, {
     };
   },
   // Line of sight (m_bLOS) would need world traces: never blocked here.
+  // One component of a control point onto another's, in range (Manifold Paradox's kill counter into its colour).
+  C_OP_RemapCPtoCP(d) {
+    const cpIn = d.m_nInputControlPoint ?? 0, cpOut = d.m_nOutputControlPoint ?? 0, fi = Math.min(2, d.m_nInputField ?? 0), fo = Math.min(2, d.m_nOutputField ?? 0), i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 1, o0 = d.m_flOutputMin ?? 0, o1 = d.m_flOutputMax ?? 1, rate = d.m_flInterpRate ?? 0, derivative = d.m_bDerivative;
+    let last = null;
+    return (ps, dt, s) => { if (fi < 0 || fo < 0) return; const x = s.cp(cpIn).pos.getComponent(fi); let from = x; if (derivative) { from = last === null || dt <= 0 ? 0 : (x - last) / dt; last = x; }
+      const v = cpValue(s, cpOut), to = remapClamped(from, i0, i1, o0, o1); v.setComponent(fo, rate > 0 ? lerp(v.getComponent(fo), to, saturate(rate * dt)) : to); setCPValue(s, cpOut, v); };
+  },
   C_OP_DistanceBetweenCPsToCP(d) {
     const i0 = d.m_flInputMin ?? 0, i1 = d.m_flInputMax ?? 128, o0 = d.m_flOutputMin ?? 0, o1 = d.m_flOutputMax ?? 1, a = d.m_nStartCP ?? 0, b = d.m_nEndCP ?? 1, out = d.m_nOutputCP ?? 2, f = Math.min(2, Math.max(0, d.m_nOutputCPField ?? 0));
     return (ps, dt, s) => { const v = cpValue(s, out); if (f >= 0 && f <= 2) v.setComponent(f, remapClamped(s.cp(a).pos.distanceTo(s.cp(b).pos), i0, i1, o0, o1)); setCPValue(s, out, v); };
@@ -1359,6 +1444,7 @@ Object.assign(OP, {
     return (ps, dt, s, str) => { const dist = translation(ta(s)).distanceTo(translation(tb(s)));
       for (const p of ps) { const a = i0(p, s), b = i1(p, s), v = lerp(o0(p, s), o1(p, s), saturate((dist - a) / (b === a ? 1 : b - a))); p.setS(out, lerp(p.getS(out), setMethod(p, out, v, method, dt), str)); } };
   },
+  C_OP_DistanceBetweenCPs(d) { return OP.C_OP_DistanceBetweenTransforms({ ...d, m_TransformStart: { m_nControlPoint: d.m_nStartCP ?? 0 }, m_TransformEnd: { m_nControlPoint: d.m_nEndCP ?? 1 } }); },
   // Fields of different kinds (a vector and a float): nothing.
   C_OP_LerpToOtherAttribute(d) {
     const fin = field(d.m_nFieldInput, F.Position), out = field(d.m_nFieldOutput, F.Position), k = number(d.m_flInterpolation, 1), v = VECTOR.has(fin); if (v !== VECTOR.has(out)) return null;
@@ -1384,6 +1470,141 @@ Object.assign(OP, {
   },
 });
 
+const SCALAR_EXPRESSION = { ADD: (x, y) => x + y, SUBTRACT: (x, y) => x - y, MUL: (x, y) => x * y, DIVIDE: (x, y) => (y === 0 ? 0 : x / y), INPUT_1: (x) => x, MIN: Math.min, MAX: Math.max, MOD: (x, y) => (y === 0 ? 0 : x % y),
+  EQUAL: (x, y) => (x === y ? 1 : 0), GT: (x, y) => (x > y ? 1 : 0), LT: (x, y) => (x < y ? 1 : 0) };
+const VECTOR_EXPRESSION = { ADD: (a, b) => a.add(b), SUBTRACT: (a, b) => a.sub(b), MUL: (a, b) => a.multiply(b), DIVIDE: (a, b) => a.set(b.x ? a.x / b.x : 0, b.y ? a.y / b.y : 0, b.z ? a.z / b.z : 0), INPUT_1: (a) => a, MIN: (a, b) => a.min(b), MAX: (a, b) => a.max(b),
+  CROSSPRODUCT: (a, b) => a.cross(b), LERP: (a, b, t) => a.lerp(b, t) };
+function vectorExpression(d) {
+  const a = vector(d.m_vInput1), b = vector(d.m_vInput2), t = number(d.m_flLerp), fn = VECTOR_EXPRESSION[String(d.m_nExpression ?? 'ADD').replace('VECTOR_EXPRESSION_', '')] ?? ((x) => x);
+  const out = field(d.m_nOutputField, F.Normal), method = d.m_nSetMethod, unit = out === F.Color || out === F.GlowRgb, zero = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
+  return (p, s, k, dt, spawn) => { const v = setVMethod(p, out, fn(a(p, s).clone(), b(p, s), t(p, s)).multiplyScalar(k), method, dt, spawn);
+    if (unit) v.clamp(zero, one); if (d.m_bNormalizedOutput) v.normalize(); p.setV(out, v); };
+}
+Object.assign(INIT, {
+  C_INIT_SetAttributeToScalarExpression(d) {
+    const a = number(d.m_flInput1), b = number(d.m_flInput2), out = field(d.m_nOutputField, F.Radius), method = d.m_nSetMethod, fn = SCALAR_EXPRESSION[String(d.m_nExpression ?? 'ADD').replace('SCALAR_EXPRESSION_', '')] ?? (() => 0);
+    return (p, s) => { const v = fn(a(p, s), b(p, s)); p.setS(out, setMethod(p, out, ANGLE.has(out) && !/SCALE/.test(method || '') ? v * Math.PI / 180 : v, method)); };
+  },
+  C_INIT_SetVectorAttributeToVectorExpression(d) { const run = vectorExpression(d); return (p, s) => run(p, s, 1, 0, true); },
+  C_INIT_VelocityFromNormal(d) {
+    const lo = d.m_fSpeedMin ?? 0, hi = d.m_fSpeedMax ?? 0, whole = d.m_bIgnoreDt === true;
+    return (p, s) => p.vel.addScaledVector(p.normal, lerp(lo, hi, rnd()) / (whole ? s.prevDt || s.sim.dt || s.sim.maxStep : 1));
+  },
+  // How long it takes to hit the ground at its speed; nothing hit: it lives as it was given.
+  C_INIT_LifespanFromVelocity(d) {
+    const max = d.m_flMaxTraceLength ?? 1024;
+    return (p) => { const speed = p.vel.length(); if (speed < 1e-3 || p.vel.z >= 0) return; const t = (p.pos.z - GROUND) / -p.vel.z; if (t > 0 && t * speed <= max) p.life = t; };
+  },
+  C_INIT_RemapInitialDirectionToCPToVector(d) { return INIT.C_INIT_RemapInitialDirectionToTransformToVector({ ...d, m_TransformInput: { m_nControlPoint: d.m_nCP ?? 0 } }); },
+  C_INIT_InitialVelocityFromHitbox(d) {
+    const lo = d.m_flVelocityMin ?? 0, hi = d.m_flVelocityMax ?? 0;
+    return (p, s) => { const at = p.bone && s.model ? s.model.bonePosition(p.bone) : null; if (!at) return; const v = p.pos.clone().sub(at); if (v.lengthSq() > 1e-6) p.vel.addScaledVector(v.normalize(), lerp(lo, hi, rnd())); };
+  },
+  C_INIT_PositionOffsetToCP(d) { const a = d.m_nControlPointNumberStart ?? 0, b = d.m_nControlPointNumberEnd ?? 1; return (p, s) => { p.pos.add(s.cp(b).pos).sub(s.cp(a).pos); }; },
+  C_INIT_CreateOnGrid(d) {
+    const n = [number(d.m_nXCount), number(d.m_nYCount), number(d.m_nZCount)], gap = [number(d.m_nXSpacing), number(d.m_nYSpacing), number(d.m_nZSpacing)], cp = d.m_nControlPointNumber ?? 0, local = d.m_bLocalSpace !== false, centre = d.m_bCenter !== false;
+    return (p, s) => { const c = n.map((x) => Math.max(1, Math.floor(x(p, s)))), i = p.uid % (c[0] * c[1] * c[2]), cell = [i % c[0], Math.floor(i / c[0]) % c[1], Math.floor(i / (c[0] * c[1]))];
+      const at = new THREE.Vector3(...cell.map((x, k) => (x - (centre ? (c[k] - 1) / 2 : 0)) * gap[k](p, s))); if (local) at.applyQuaternion(s.cp(cp).quat); p.pos.copy(s.cp(cp).pos).add(at); };
+  },
+  // Its inherited part only: nothing in the preview is there to be pushed off.
+  C_INIT_InitialRepulsionVelocity(d) {
+    const cp = d.m_nControlPointNumber ?? 0, lo = vec(d.m_vecOutputMin), hi = vec(d.m_vecOutputMax, [1, 1, 1]);
+    return (p, s) => { if (!d.m_bInherit) return; const t = cpValue(s, cp + 1).x; p.vel.add(lo.clone().lerp(hi, t).multiply(cpValue(s, cp))); };
+  },
+  // The model's own mesh groups, a hitbox index and light on a particle have nothing to show here.
+  C_INIT_RandomNamedModelMeshGroup: () => () => {}, C_INIT_SetHitboxToClosest: () => () => {}, C_INIT_ColorLitPerParticle: () => () => {},
+});
+const NOTHING = () => () => {};
+Object.assign(OP, {
+  C_OP_SetVectorAttributeToVectorExpression(d) { const run = vectorExpression(d); return (ps, dt, s, k) => { for (const p of ps) run(p, s, k, dt, false); }; },
+  C_OP_RemapCPOrientationToYaw(d) { return OP.C_OP_RemapTransformOrientationToYaw({ ...d, m_TransformInput: { m_nControlPoint: d.m_nCP ?? 0 } }); },
+  C_OP_ColorAdjustHSL(d) {
+    const h = number(d.m_flHueAdjust), sat = number(d.m_flSaturationAdjust), l = number(d.m_flLightnessAdjust), c = new THREE.Color(), out = {};
+    return (ps, dt, s, k) => { for (const p of ps) { const from = p.initV(F.Color); c.setRGB(from.x, from.y, from.z).getHSL(out);
+      c.setHSL((((out.h + h(p, s) / 360) % 1) + 1) % 1, saturate(out.s + sat(p, s)), saturate(out.l + l(p, s))); p.color.lerp(new THREE.Vector3(c.r, c.g, c.b), Math.min(1, k)); } };
+  },
+  C_OP_RampScalarSplineSimple(d) {
+    const rate = d.m_Rate ?? 0, a = d.m_flStartTime ?? 0, b = d.m_flEndTime ?? 1, out = field(d.m_nField, F.Radius), ease = d.m_bEaseOut === true, k0 = ANGLE.has(out) ? Math.PI / 180 : 1;
+    return (ps, dt, s, k) => { for (const p of ps) { const t = p.nage; if (p.life <= 0 || t < a || t >= b) continue; let x = saturate((t - a) / (b - a || 1e-6)); if (ease) x = Math.min(x, 1 - x) * 2; p.setS(out, p.getS(out) + x * x * (3 - 2 * x) * rate * k0 * dt * k); } };
+  },
+  // Every particle turned and sped towards the others' average.
+  C_OP_VelocityMatchingForce(d) {
+    const turn = d.m_flDirScale ?? 0.25, pace = d.m_flSpdScale ?? 0.25;
+    return (ps, dt, s, k) => { if (ps.length < 2) return; const mean = new THREE.Vector3(); let speed = 0; const v = ps.map((p) => p.pos.clone().sub(p.prev)); for (const x of v) { mean.add(x); speed += x.length(); }
+      speed /= ps.length; if (mean.lengthSq() < 1e-12) return; mean.normalize();
+      ps.forEach((p, i) => { const was = v[i].length(); if (was < 1e-6) return; const to = v[i].clone().divideScalar(was).lerp(mean, saturate(turn * k)).normalize().multiplyScalar(lerp(was, speed, saturate(pace * k))); p.prev.copy(p.pos).sub(to); }); };
+  },
+  C_OP_ParentVortices(d) {
+    const amount = d.m_flForceScale ?? 0, axis = vec(d.m_vecTwistAxis, [0, 0, 1]).normalize();
+    return (ps, dt, s, k) => { for (const o of s.parent?.sim.particles ?? []) for (const p of ps) { const away = p.pos.clone().sub(o.pos), r2 = o.radius * o.radius, d2 = away.lengthSq(); if (d2 >= r2 || d2 < 1e-8) continue;
+      p.force.addScaledVector(away.cross(axis).normalize(), (1 - d2 / r2) * amount * o.alpha * k); } };
+  },
+  C_OP_CalculateVectorAttribute(d) {
+    const start = vec(d.m_vStartValue), f1 = field(d.m_nFieldInput1, F.Position), k1 = d.m_flInputScale1 ?? 1, f2 = field(d.m_nFieldInput2, F.Position), k2 = d.m_flInputScale2 ?? 0, out = field(d.m_nFieldOutput, F.Normal), size = vec(d.m_vFinalOutputScale, [1, 1, 1]);
+    const cps = [[d.m_nControlPointInput1, d.m_flControlPointScale1 ?? -1], [d.m_nControlPointInput2, d.m_flControlPointScale2 ?? 0]].map(([c, k]) => [Number(c?.m_controlPointNameString ?? c?.m_nControlPoint ?? c) || 0, k]);
+    return (ps, dt, s) => { const base = start.clone(); for (const [c, k] of cps) if (k) base.addScaledVector(cpValue(s, c), k);
+      for (const p of ps) { const v = base.clone().addScaledVector(p.getV(f1), k1).addScaledVector(p.getV(f2), k2).multiply(size); if (out === F.Normal) v.normalize(); p.setV(out, v); } };
+  },
+  // Nothing hides a particle from the camera in the preview.
+  C_OP_RemapVisibilityScalar(d) {
+    const out = field(d.m_nFieldOutput, F.Radius), v = remapClamped(1, d.m_flInputMin ?? 0, d.m_flInputMax ?? 1, d.m_flOutputMin ?? 0, d.m_flOutputMax ?? 1);
+    return (ps, dt, s, k) => { for (const p of ps) p.setS(out, lerp(p.getS(out), v, Math.min(1, k))); };
+  },
+  C_OP_RemapCPVelocityToVector(d) {
+    const cp = d.m_nControlPoint ?? 0, out = field(d.m_nFieldOutput, F.Position), scale = d.m_flScale ?? 1;
+    return (ps, dt, s) => { const v = s.cpStep(cp); if (d.m_bNormalize) v.normalize(); else v.divideScalar(dt); v.multiplyScalar(scale); for (const p of ps) p.setV(out, v); };
+  },
+  C_OP_SetCPOrientationToDirection(d) {
+    const from = d.m_nInputControlPoint ?? 0, to = d.m_nOutputControlPoint ?? 0;
+    return (ps, dt, s) => { const v = s.cpStep(from); s.setCPRotation(to, forwardBasis(v.lengthSq() < 1e-6 ? v.set(1, 0, 0) : v)); };
+  },
+  C_OP_SetCPOrientationToGroundNormal(d) { const to = d.m_nOutputCP ?? 0; return (ps, dt, s) => s.setCPRotation(to, forwardBasis(UP_Z)); },
+  C_OP_SetFloatCollection(d) {
+    const v = number(d.m_InputValue), out = field(d.m_nOutputField, F.Radius), method = d.m_nSetMethod, t = number(d.m_Lerp, 1);
+    return (ps, dt, s, k) => { let x = v(null, s) * k; if (ANGLE.has(out) && !/SCALE/.test(method || '')) x *= Math.PI / 180; const blend = saturate(t(null, s) * k); for (const p of ps) p.setS(out, lerp(p.getS(out), setMethod(p, out, x, method, dt), blend)); };
+  },
+  C_OP_LerpToInitialPosition(d) {
+    const cp = d.m_nControlPointNumber ?? 0, t = number(d.m_flInterpolation, 1), scale = number(d.m_flScale, 1), cache = field(d.m_nCacheField, -1);
+    return (ps, dt, s, k) => { const c = s.cp(cp); for (const p of ps) { p.home ??= (cache === F.ScratchVector || cache === F.ScratchVector2 ? p.getV(cache) : p.initV(F.Position).clone().applyMatrix4(c.matrix().invert())).clone();
+      const to = p.home.clone().multiplyScalar(scale(p, s)).applyMatrix4(c.matrix()), was = p.pos.clone(); p.pos.lerp(to, saturate(t(p, s) * k)); p.prev.add(p.pos).sub(was); } };
+  },
+  C_OP_PointVectorAtNextParticle(d) {
+    const out = field(d.m_nFieldOutput, F.Normal), t = number(d.m_flInterpolation, 1), step = d.m_bPrevious ? -1 : 1;
+    return (ps, dt, s) => { if (ps.length < 2) return; const edge = step < 0 ? 0 : ps.length - 1; ps.forEach((p, i) => { if (i !== edge) p.setV(out, p.getV(out).clone().lerp(ps[i + step].pos.clone().sub(p.pos).normalize(), t(p, s))); }); ps[edge].setV(out, ps[edge - step].getV(out).clone()); };
+  },
+  C_OP_RemapCrossProductOfTwoVectorsToVector(d) {
+    const a = vector(d.m_InputVec1), b = vector(d.m_InputVec2), out = field(d.m_nFieldOutput, F.Position);
+    return (ps, dt, s) => { for (const p of ps) { const v = a(p, s).clone().cross(b(p, s)); if (d.m_bNormalize) v.normalize(); p.setV(out, v); } };
+  },
+  C_OP_PercentageBetweenCPsVector(d) { return OP.C_OP_PercentageBetweenTransformsVector({ ...d, m_TransformStart: { m_nControlPoint: d.m_nStartCP ?? 0 }, m_TransformEnd: { m_nControlPoint: d.m_nEndCP ?? 1 } }); },
+  C_OP_SetPerChildControlPointFromAttribute(d) {
+    const group = d.m_nChildGroupID ?? 0, cp = d.m_nFirstControlPoint ?? 0, n = d.m_nNumControlPoints ?? 1, step = d.m_nParticleIncrement ?? 1, first = d.m_nFirstSourcePoint ?? 0, f = field(d.m_nAttributeToRead, F.NoneDisabled), c = d.m_nCPField ?? 0;
+    return (ps, dt, s) => { if (f === F.NoneDisabled) return; let i = first, left = Math.min(d.m_bNumBasedOnParticleCount ? ps.length : n, ps.length - first);
+      for (const kid of s.sim.children) { if (left <= 0 || !ps[i]) return; if (group && kid.groupId !== group) continue;
+        if (VECTOR.has(f)) kid.state.override(cp, ps[i].getV(f), null); else { const v = cpValue(kid.state, cp); v.setComponent(Math.min(2, c), ps[i].getS(f)); kid.state.override(cp, v, null); }
+        left--; i += step; } };
+  },
+  // The particle goes from one point of the hero's skinned snapshot to another.
+  C_OP_MovementSkinnedPositionFromCPSnapshot(d) {
+    const cp = d.m_nSnapshotControlPointNumber ?? 1, t = number(d.m_flInterpolation, 1), first = number(d.m_nSnapShotStartPoint), step = number(d.m_nSnapShotIncrement, 1), direct = d.m_nIndexType === 'SNAPSHOT_INDEX_DIRECT', at = number(d.m_flReadIndex);
+    return (ps, dt, s, k) => { const snap = s.snapshot(cp); if (!snap?.count) return; const a = Math.floor(first(null, s)), b = Math.floor(step(null, s));
+      ps.forEach((p, i) => { const row = direct ? Math.floor(at(p, s)) : a + i * b, to = snap.point(((row % snap.count) + snap.count) % snap.count, s.cp(cp).matrix()); p.prev.copy(p.pos); p.pos.lerp(to, saturate(t(p, s) * k)); }); };
+  },
+  C_OP_MovementMoveAlongSkinnedCPSnapshot(d) {
+    const cp = d.m_nSnapshotControlPointNumber ?? 1, mix = number(d.m_flInterpolation, 1), along = number(d.m_flTValue);
+    return (ps, dt, s, k) => { const snap = s.snapshot(cp); if (!snap?.count) return; const m = s.cp(cp).matrix();
+      for (const p of ps) { const x = saturate(along(p, s)) * (snap.count - 1), i = Math.min(snap.count - 1, Math.floor(x)), to = snap.point(i, m).clone().lerp(snap.point(Math.min(snap.count - 1, i + 1), m), x - i); p.prev.copy(p.pos); p.pos.lerp(to, saturate(mix(p, s) * k)); } };
+  },
+  // Particles that only meet each other at half their widths apart.
+  C_OP_CollideWithSelf(d) {
+    const size = number(d.m_flRadiusScale, 1);
+    return (ps, dt, s) => { let moved = false; for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) { const a = ps[i], b = ps[j], v = b.pos.clone().sub(a.pos), gap = a.radius * size(a, s) + b.radius * size(b, s) - v.length(); if (gap <= 0 || v.lengthSq() < 1e-8) continue; v.normalize().multiplyScalar(gap / 2); a.pos.sub(v); b.pos.add(v); moved = true; }
+      return moved; };
+  },
+  C_OP_WorldCollideConstraint: () => (ps) => { let moved = false; for (const p of ps) if (p.pos.z < GROUND) { p.pos.z = GROUND; moved = true; } return moved; },
+  // Lights on the scene, off-screen culling, the player's own point and the game's impulses.
+  C_OP_ControlpointLight: NOTHING, C_OP_DecayOffscreen: NOTHING, C_OP_SetControlPointToPlayer: NOTHING, C_OP_ModelCull: NOTHING, C_OP_ModelDampenMovement: NOTHING, C_OP_ExternalGameImpulseForce: NOTHING, C_OP_SequenceFromModel: NOTHING,
+});
 const EMIT = {
   // Keeps the system at a number of particles: what died is made again (at a rate, if one is given).
   C_OP_MaintainEmitter(d) {
@@ -1424,6 +1645,14 @@ class ControlPoint {
 class State {
   constructor(sim, parent) { this.sim = sim; this.parent = parent; this.own = new Map(); this.attachmentPoints = new Map(); this.age = 0; this.start = 0; this.prevDt = 0; this.seed = Math.floor(rnd() * 1e6); }
   get max() { return this.sim.maxParticles; }
+  // Particles alive, with those the running emitter is about to add.
+  get count() { return Math.max(this.sim.particles.length, this.sim.batchEnd || 0); }
+  // How far a control point went in this step, and how long ago it last moved; followed from the
+  // first time it is asked for.
+  watch(i) { this.watched ??= new Map(); let w = this.watched.get(i); if (!w) { const at = this.cp(i).pos.clone(); w = { from: at, to: at.clone(), changed: this.age }; this.watched.set(i, w); } return w; }
+  cpStep(i) { const w = this.watch(i); return w.to.clone().sub(w.from); }
+  cpChangeAge(i) { return this.age - this.watch(i).changed; }
+  follow() { if (this.watched) for (const [i, w] of this.watched) { w.from.copy(w.to); w.to.copy(this.cp(i).pos); if (w.from.distanceToSquared(w.to) > 1e-8) w.changed = this.age; } }
   get model() { return this.sim.root.model; }
   cp(i) { return this.own.get(i) || this.attachmentPoints.get(i) || (this.parent ? this.parent.cp(i) : this.sim.root.cps.get(i) || this.sim.root.cps.get(0) || new ControlPoint()); }
   setCP(i, pos) { const c = this.own.get(i) || new ControlPoint(); c.pos.copy(pos); this.own.set(i, c); }
@@ -1510,10 +1739,13 @@ export class Simulation {
     for (const c of this.children) c.update(dt, first);
   }
   step(dt) {
-    const s = this.state; this.dt = dt; s.age += dt;
+    const s = this.state; this.dt = dt; s.age += dt; s.follow();
     for (const p of this.particles) p.age = s.age - p.created;
     for (const o of this.pre) { if (!this.runs(o)) continue; const k = o.strength(s); if (k > 0) o.fn(this.particles, dt, s, k); }
-    if (!this.stopped) for (const e of this.emitters) if (this.runs(e)) e.fn.emit(dt, s, (age) => this.emit(age));
+    if (!this.stopped) for (const e of this.emitters) if (this.runs(e)) {
+      const ages = []; e.fn.emit(dt, s, (age) => ages.push(age));
+      this.batchEnd = Math.min(this.maxParticles, this.particles.length + ages.length); for (const age of ages) this.emit(age); this.batchEnd = 0;
+    }
     for (const o of this.ops) { if (!this.runs(o)) continue; const k = o.strength(s); if (k > 0) o.fn(this.particles, dt, s, k); }
     this.constrain(dt);
     if (this.particles.some((p) => p.dead)) this.particles = this.particles.filter((p) => !p.dead);
@@ -1534,7 +1766,8 @@ export class Simulation {
   // C_OP_RestartAfterDuration: the emitters start over, as do the children's; the particles alive live
   // on. A stopped effect stays stopped.
   restart() { const s = this.state; s.restartAt = undefined; if (this.stopped) return; s.start = s.age; for (const e of this.emitters) e.fn.reset(); for (const c of this.children) c.restart(); }
-  render(camera, groupInverse) { for (const r of this.renderers) {
+  render(camera, groupInverse) { if (this.root === this) this.eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld).applyMatrix4(groupInverse);
+    for (const r of this.renderers) {
       const tint = r.batch?.mesh.material.uniforms.studioGemMix;
       if (tint) tint.value = this.studioColorMix ?? 0;
       r.update(r.strength && r.strength(this.state) <= 0 ? [] : this.particles, this.state, camera, groupInverse);
@@ -1698,6 +1931,7 @@ class QuadBatch {
     for (let i = 0; i < capacity; i++) this.uv.set([0, 1, 0, 0, 1, 0, 1, 1], i * 8);
     g.setDrawRange(0, 0); // nothing until the first frame fills it (not the whole empty buffer)
     this.mesh = new THREE.Mesh(g, material(texInfo, r)); this.mesh.frustumCulled = false; this.mesh.renderOrder = 10; group.add(this.mesh); this.n = 0;
+    this.maps = [texInfo.texture, texInfo.maskTexture, texInfo.multiply?.texture].filter((t) => t?.isTexture);
   }
   begin() { this.n = 0; }
   // layer: the card's UV to its multiplied layer's, as offset U, V and scale U, V
@@ -1709,7 +1943,8 @@ class QuadBatch {
     const i = this.n++;
     for (let k = 0; k < 4; k++) { this.pos.set([corners[k].x, corners[k].y, corners[k].z], i * 12 + k * 3); const c = Array.isArray(color[0]) ? color[k] : color; this.col.set(this.linear ? [lin(c[0]), lin(c[1]), lin(c[2]), c[3]] : c, i * 16 + k * 4); this.ua.set(uvA, i * 16 + k * 4); this.ub.set(uvB, i * 16 + k * 4); this.bl[i * 4 + k] = blend; this.ly.set(layer, i * 16 + k * 4); }
   }
-  end() { const g = this.mesh.geometry; g.setDrawRange(0, this.n * 6); for (const k of ['position', 'color', 'uvA', 'uvB', 'blend', 'layer']) g.attributes[k].needsUpdate = true; }
+  // A card whose texture is still on its way would be a bare coloured square: it waits.
+  end() { const g = this.mesh.geometry; g.setDrawRange(0, this.maps.every((t) => t.image) ? this.n * 6 : 0); for (const k of ['position', 'color', 'uvA', 'uvB', 'blend', 'layer']) g.attributes[k].needsUpdate = true; }
   dispose() { this.mesh.removeFromParent(); this.mesh.geometry.dispose(); this.mesh.material.dispose(); }
 }
 function sheetFrame(info, p, rate, type) {
@@ -1864,6 +2099,58 @@ class RopeRenderer {
   }
 }
 
+// C_OP_RenderCables: a round tube through the particles, smooth between them, as wide as each. Its
+// cables.vfx material is light (additive) when it has an overbright, see-through with an opacity,
+// and otherwise solid; the published material names its colour texture, tint and these numbers.
+const CABLE_SIDES = 8;
+class CableRenderer {
+  static create(r, lib, sim) {
+    const path = String(r.m_hMaterial ?? '').replace(/_c$/, ''), m = lib.materials?.[path + '_c'] ?? lib.materials?.[path], name = m?.textures?.g_tColor; if (!name) return null;
+    const file = [name, name + '_c', name.replace(/_c$/, '')].find((k) => lib.textures[k]), texture = file && lib.texture({ m_hTexture: file }).texture; return texture ? new CableRenderer(r, lib, sim, m, texture) : null;
+  }
+  constructor(r, lib, sim, m, map) {
+    this.lib = lib; this.overbright = m.floats?.g_flOverbrightFactor; const light = this.overbright !== undefined, clear = light || m.floats?.g_flOpacityScale !== undefined;
+    this.tint = vec(m.vectors?.g_vColorTint?.slice(0, 3), [1, 1, 1]); this.opacity = m.floats?.g_flOpacityScale ?? 1;
+    this.radiusScale = number(r.m_flRadiusScale, 1); this.alphaScale = number(r.m_flAlphaScale, 1); this.byPath = r.m_nTextureRepetitionMode === 'TEXTURE_REPETITION_PATH'; this.caps = r.m_bDrawCableCaps === true;
+    this.repeats = number(r.m_flTextureRepeatsPerSegment, 1); this.around = number(r.m_flTextureRepeatsCircumference, 1); this.offU = number(r.m_flColorMapOffsetU, 0); this.offV = number(r.m_flColorMapOffsetV, 0);
+    const common = { map: map.clone(), vertexColors: true, side: THREE.DoubleSide, transparent: clear, depthWrite: !clear }; common.map.needsUpdate = true; common.map.wrapS = common.map.wrapT = THREE.RepeatWrapping;
+    this.map = common.map; this.source = map;
+    this.material = light ? new THREE.MeshBasicMaterial({ ...common, blending: THREE.AdditiveBlending, side: THREE.FrontSide, toneMapped: false }) : new THREE.MeshStandardMaterial({ ...common, roughness: 0.35, metalness: 0 });
+    this.mesh = new THREE.Mesh(new THREE.BufferGeometry(), this.material); this.mesh.frustumCulled = false; this.mesh.matrixAutoUpdate = false; this.mesh.visible = false; lib.group.add(this.mesh); this.size = 0;
+  }
+  dispose() { this.lib.group.remove(this.mesh); this.mesh.geometry.dispose(); this.material.dispose(); this.map.dispose(); }
+  room(rings) {
+    if (rings <= this.size) return; this.size = rings; const side = CABLE_SIDES + 1, g = new THREE.BufferGeometry(), index = [];
+    for (const [name, k] of [['position', 3], ['normal', 3], ['uv', 2], ['color', 4]]) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(rings * side * k), k).setUsage(THREE.DynamicDrawUsage));
+    for (let i = 0; i < rings - 1; i++) for (let j = 0; j < CABLE_SIDES; j++) { const a = i * side + j, b = a + side; index.push(a, a + 1, b, b, a + 1, b + 1); }
+    g.setIndex(index); this.mesh.geometry.dispose(); this.mesh.geometry = g;
+  }
+  update(ps, s) {
+    const k = this.radiusScale(null, s), n = ps.length; this.mesh.visible = n > 1 && k !== 0; if (!this.mesh.visible) return;
+    if (this.source.image && this.map.image !== this.source.image) { this.map.image = this.source.image; this.map.needsUpdate = true; }
+    const cut = n > 40 ? 2 : 4, rings = (n - 1) * cut + 1; this.room(rings);
+    const { position, normal, uv, color } = this.mesh.geometry.attributes, repeats = this.repeats(null, s) / (this.byPath ? Math.max(1, n - 1 + (this.caps ? 2 : 0)) : 1), around = this.around(null, s), u0 = this.offU(null, s), v0 = this.offV(null, s);
+    const bright = this.overbright ?? 1, alpha = ps.map((p) => saturate(p.alpha * this.alphaScale(p, s)) * this.opacity), tint = ps.map((p) => { const c = new THREE.Color().setRGB(...scaled(this.colorScale, p, s), THREE.SRGBColorSpace); return [c.r * this.tint.x * bright, c.g * this.tint.y * bright, c.b * this.tint.z * bright]; });
+    const at = (i) => ps[Math.min(n - 1, Math.max(0, i))].pos, spline = (a, b, c, d, t) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t * t * t);
+    const points = [];
+    for (let r = 0; r < rings; r++) { const i = Math.min(n - 2, Math.floor(r / cut)), t = r / cut - i, [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)]; points.push(new THREE.Vector3(spline(a.x, b.x, c.x, d.x, t), spline(a.y, b.y, c.y, d.y, t), spline(a.z, b.z, c.z, d.z, t))); }
+    // The ring's first direction is carried along the tube, so that it does not twist.
+    let out = null; const along = new THREE.Vector3(1, 0, 0), over = new THREE.Vector3(), dir = new THREE.Vector3();
+    for (let r = 0, o = 0; r < rings; r++) {
+      const step = points[Math.min(rings - 1, r + 1)].clone().sub(points[Math.max(0, r - 1)]); if (step.lengthSq() > 1e-10) along.copy(step).normalize();
+      if (!out) out = Math.abs(along.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+      out.addScaledVector(along, -out.dot(along)); if (out.lengthSq() < 1e-8) out.set(along.y, along.z, along.x).addScaledVector(along, -along.y * along.x - along.z * along.y - along.x * along.z); out.normalize(); over.crossVectors(along, out);
+      const i = Math.min(n - 2, Math.floor(r / cut)), t = r / cut - i, radius = lerp(ps[i].radius, ps[i + 1].radius, t) * k, a = lerp(alpha[i], alpha[i + 1], t), c = tint[i], d = tint[i + 1];
+      for (let j = 0; j <= CABLE_SIDES; j++, o++) {
+        const w = j / CABLE_SIDES * 2 * Math.PI; dir.copy(out).multiplyScalar(Math.cos(w)).addScaledVector(over, Math.sin(w));
+        position.setXYZ(o, points[r].x + dir.x * radius, points[r].y + dir.y * radius, points[r].z + dir.z * radius); normal.setXYZ(o, dir.x, dir.y, dir.z);
+        uv.setXY(o, j / CABLE_SIDES * around + u0, r / cut * repeats + v0); color.setXYZW(o, lerp(c[0], d[0], t), lerp(c[1], d[1], t), lerp(c[2], d[2], t), a);
+      }
+    }
+    for (const x of [position, normal, uv, color]) x.needsUpdate = true; this.mesh.geometry.setDrawRange(0, (rings - 1) * CABLE_SIDES * 6);
+  }
+}
+
 // C_OP_RenderModels: a model per particle at its position, turned by its orientation (or yaw,
 // pitch, roll), scaled by its radius (1 is the model's own size), animated by its age.
 const GLTF_TO_SOURCE = SOURCE_TO_GLTF.clone().invert();
@@ -1969,6 +2256,9 @@ export class Library {
     if (r._class === 'C_OP_RenderBlobs')return new BlobRenderer(r,this,sim);
     if(r._class==='C_OP_RenderProjected'){const material=this.materials?.[r.m_hProjectedMaterial],path=material?.textures?.g_tColor;if(!path||!this.textures[path]){this.unsupported.add('C_OP_RenderProjected: material unavailable');return null;}this.unsupported.add('C_OP_RenderProjected: approximate ground projection');return new SpriteRenderer({...r,m_hTexture:path,m_nOrientationType:'PARTICLE_ORIENTATION_WORLD_Z_ALIGNED',m_nOutputBlendMode:'PARTICLE_OUTPUT_BLEND_MODE_ADD'},this,sim);}
     if (r._class === 'C_OP_RenderModels') return this.models ? new ModelRenderer(r, this, sim) : null;
+    if (r._class === 'C_OP_RenderCables') {
+      const made = CableRenderer.create(r, this, sim); if (!made) this.unsupported.add('C_OP_RenderCables: material unavailable'); return made;
+    }
     if (!this.texture(r).texture) return null;
     switch (r._class) {
       // a refracting card is left out, unless the scene asked for it shaded (the map's weather: puddles)

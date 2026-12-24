@@ -2,7 +2,8 @@
 // name those points in their own ways, so the hero's own points are looked up. The Roshan effects cover the body and
 // carry an eye branch for Roshan's three eyes: on a hero it is always left out.
 // The build (lib/hero-eyes.mjs) and the viewer share these rules.
-const glows = /^(?:harlord\/)?particles\/econ\/courier\/courier_eye_glow_/i,
+const glows =
+    /^(?:harlord\/)?particles\/econ\/courier\/(?:courier_eye_glow_|courier_trail_int_2012\/courier_trail_international_2012\.)/i,
   roshans =
     /^(?:harlord\/)?particles\/econ\/courier\/courier_(?:golden_roshan|platinum_roshan|roshan_frost|roshan_lava)\//i,
   branch =
@@ -10,6 +11,11 @@ const glows = /^(?:harlord\/)?particles\/econ\/courier\/courier_eye_glow_/i,
   both = [/^attach_eyes?$/i],
   left = [/^attach_(?:eye_?l|left_eye|human_eye_l|fire_eye_l)$/i, ...both],
   right = [/^attach_(?:eye_?r|right_eye|human_eye_r|ice_eye_r)$/i, ...both];
+// These take their color from control point 2, which the game sets for a courier only: on a hero they would be black.
+// Without a chosen color the build drops that link, and the color written in the effect stays.
+const tinted = /^(?:harlord\/)?particles\/econ\/courier\/courier_(?:eye_glow_|trail_0[23]\/)/i;
+export const ownColor = particle => tinted.test(particle ?? '');
+
 export const NO_EFFECT = 'particles/error/null.vpcf';
 export const takesEyes = particle => glows.test(particle ?? '');
 export const dropsEyes = particle => roshans.test(particle ?? '');

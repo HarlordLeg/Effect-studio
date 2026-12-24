@@ -89,3 +89,30 @@ test('a model drawn by particles is blended by the flags of its own game materia
   assert.equal(glass.translucent, true);
   assert.ok(!leaf.additive && !leaf.translucent);
 });
+test('the back of a face is drawn only where the game draws it', () => {
+  const source = new SceneSource(),
+    material = (name, extras, doubleSided) => ({
+      name,
+      extras,
+      doubleSided,
+      pbrMetallicRoughness: { baseColorTexture: { index: 0 } }
+    });
+  source.addGlb(
+    writeGlb({
+      json: {
+        asset: { version: '2.0' },
+        images: [{ uri: 'data:image/png;base64,AA==' }],
+        textures: [{ source: 0 }],
+        materials: [
+          material('shell', { vmat: { IntParams: { F_ALPHA_TEST: 1 } } }),
+          material('cape', { vmat: { IntParams: { F_RENDER_BACKFACES: 1 } } }, true),
+          material('unknown')
+        ]
+      },
+      bin: new Uint8Array()
+    }),
+    { key: 'part', owner: 'fx', register: false }
+  );
+  const sides = Object.values(source.manifest.materials).map(m => !!m.oneSided);
+  assert.deepEqual(sides, [true, false, false]);
+});

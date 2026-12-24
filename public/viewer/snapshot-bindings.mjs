@@ -124,6 +124,14 @@ export function snapshotBinding(meshes, sourceToGltf, fallback) {
     snapshotData(data) {
       if (fitted.has(data)) return fitted.get(data);
       const copy = { ...data };
+      // A hitbox with a name of its own is not a bone: fit the points instead.
+      if (
+        copy.byHitbox &&
+        !copy.skinning.every(([[name]]) => joints.has(name.toLowerCase()) || fallback?.bone?.(name))
+      ) {
+        delete copy.skinning;
+        delete copy.skin;
+      }
       fitter.fit({ snapshot: copy });
       fitted.set(data, copy);
       return copy;

@@ -1,6 +1,7 @@
 import { publishKineticMedia } from '../lib/static-media.mjs';
 import { terrorbladeArcanaChoice } from '../lib/terrorblade-arcana.mjs';
 import { techiesArcanaChoice } from '../lib/techies-arcana.mjs';
+import { heroBodyReplacement } from '../lib/activity-corrections.mjs';
 import { resolveDefaultLoadout } from '../lib/default-loadout.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,6 +30,7 @@ export async function publishStaticViewer(
     arcanaOnly = false,
     companionsOnly = false,
     effectsOnly = false,
+    additionsTo = null,
     onProgress = console.log,
     stop = () => false
   } = {}
@@ -45,6 +47,19 @@ export async function publishStaticViewer(
   try {
     manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
   } catch {}
+  // Additions to a published viewer: what its manifest names stays as it is, and only what it lacks
+  // is built here, so the directory holds just the files left to upload.
+  const published = additionsTo ? await publishedViewer(additionsTo) : null;
+  if (published) {
+    missingOnly = true;
+    if (!fs.existsSync(path.join(directory, 'manifest.json'))) manifest = published.manifest;
+  }
+  const present = url => !!url && (!!published || fs.existsSync(path.join(directory, url)));
+  const readPublished = async url => {
+    const file = path.join(directory, url);
+    if (published && !fs.existsSync(file)) return published.json(url);
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  };
   const errors = [];
   const optimizedModels = new Map();
   const blob = (value, ext = 'json') => {
@@ -62,9 +77,9 @@ export async function publishStaticViewer(
         const staged = file + '.' + process.pid + '.tmp';
         try {
           execFileSync(
-            process.platform === 'win32' ? 'py' : 'python3',
+            config.python ?? (process.platform === 'win32' ? 'py' : 'python3'),
             [
-              ...(process.platform === 'win32' ? ['-3'] : []),
+              ...(process.platform === 'win32' && !config.python ? ['-3'] : []),
               path.join(root, 'tools/optimize-static-glb.py'),
               value,
               staged
@@ -82,7 +97,7 @@ export async function publishStaticViewer(
     return writeStaticFile(directory, bytes, ext).url;
   };
   const icon = async (url, item, fallbacks = []) => {
-    if (missingOnly && manifest.icons[url] && fs.existsSync(path.join(directory, manifest.icons[url]))) return;
+    if (missingOnly && present(manifest.icons[url])) return;
     try {
       let file, last;
       for (const candidate of [item, ...fallbacks]) {
@@ -118,11 +133,13 @@ export async function publishStaticViewer(
       let recipes = { items: {} };
       if (manifest.heroes[hero.id])
         try {
-          recipes = JSON.parse(fs.readFileSync(path.join(directory, manifest.heroes[hero.id]), 'utf8'));
-        } catch {}
+          recipes = await readPublished(manifest.heroes[hero.id]);
+        } catch (error) {
+          if (published) throw error;
+        }
       if (hero.isPersona) {
         const url = '/images/personas/' + hero.id + '.png?';
-        if (!(missingOnly && manifest.icons[url] && fs.existsSync(path.join(directory, manifest.icons[url])))) {
+        if (!(missingOnly && present(manifest.icons[url]))) {
           try {
             const texture = 'panorama/images/heroes/' + hero.personaNpcName + '_png.vtex_c';
             let file;
@@ -142,9 +159,19 @@ export async function publishStaticViewer(
       for (const slot of companionsOnly ? [] : Object.keys(hero.defaultSlotModels ?? {}))
         if (!choices.some(i => i.id === 'default:' + slot))
           choices.push({ id: 'default:' + slot, slot, isDefault: true });
+      // A hero that is all one model (Io) or has no items yet: its own body.
+      if (!companionsOnly && !choices.some(i => i.isDefault))
+        choices.push({ id: 'default:hero_base', slot: 'hero_base', isDefault: true });
+      let added = 0;
       for (const item of choices) {
         if (stop()) break;
-        if (missingOnly && recipes.items[item.id]?.parts?.every(p => fs.existsSync(path.join(directory, p.url)))) {
+        const recipe = recipes.items[item.id];
+        // An item with its own body published before the site knew of such bodies is built again.
+        if (
+          missingOnly &&
+          recipe?.parts?.every(p => present(p.url)) &&
+          !!recipe.ownBody === !!heroBodyReplacement(hero, item)
+        ) {
           completed++;
           continue;
         }
@@ -183,9 +210,11 @@ export async function publishStaticViewer(
             name: choice.item.name,
             replaces: choice.item.replacesModel ?? hero.defaultSlotModels?.[choice.item.slot],
             complexMerge: !!(choice.item.mergeTarget || choice.item.mergeDefault),
+            ...(heroBodyReplacement(choice.hero, choice.item) ? { ownBody: true } : {}),
             parts,
             native: blob(packet)
           };
+          added++;
           if (item.imageInventory)
             await icon(normalizedIcon('/api/item-icon', { heroId: hero.id, itemId: item.id }), item);
         } catch (error) {
@@ -201,8 +230,8 @@ export async function publishStaticViewer(
           { model: hero.model, imageInventory: set.imageInventory },
           (set.items ?? []).map(row => hero.items.find(i => i.id === row.itemId)).filter(Boolean)
         );
-      manifest.heroes[hero.id] = blob(recipes);
-      if (!companionsOnly)
+      if (!published || added || !manifest.heroes[hero.id]) manifest.heroes[hero.id] = blob(recipes);
+      if (!companionsOnly && !(published && !added && manifest.stances[hero.id]))
         try {
           const options = await heroStances(builder, hero.id);
           manifest.stances[hero.id] = blob({
@@ -219,12 +248,7 @@ export async function publishStaticViewer(
       item = hero?.items.find(i => i.model);
     for (const effect of builder.catalog.effects.filter(e => !arcanaOnly && !companionsOnly && e.particle)) {
       if (stop()) break;
-      if (
-        missingOnly &&
-        manifest.effects[effect.id] &&
-        fs.existsSync(path.join(directory, manifest.effects[effect.id]))
-      )
-        continue;
+      if (missingOnly && present(manifest.effects[effect.id])) continue;
       try {
         const job = { id: crypto.randomBytes(16).toString('hex'), owner: 'static-effects' };
         try {
@@ -243,6 +267,7 @@ export async function publishStaticViewer(
     manifest.arcanas ??= {};
     for (const id of ['terrorblade', 'techies']) {
       if (
+        published ||
         effectsOnly ||
         companionsOnly ||
         (heroId && heroId !== id) ||
@@ -308,9 +333,11 @@ export async function publishStaticViewer(
         }
     }
     if (!effectsOnly && !companionsOnly) {
-      const kineticMedia = publishKineticMedia(root, directory);
-      manifest.kineticMedia = kineticMedia.ref;
-      onProgress('Kinetic previews: ' + kineticMedia.files + ' files, ' + kineticMedia.missing + ' missing');
+      if (!published) {
+        const kineticMedia = publishKineticMedia(root, directory);
+        manifest.kineticMedia = kineticMedia.ref;
+        onProgress('Kinetic previews: ' + kineticMedia.files + ' files, ' + kineticMedia.missing + ' missing');
+      }
       const cosmetics = browserCosmeticCatalog(builder);
       manifest.cosmetics = blob(cosmetics);
       for (const item of arcanaOnly ? [] : cosmetics.items) {
@@ -337,8 +364,8 @@ export async function publishStaticViewer(
       linaArcana: true,
       monkeyKingArcana: true,
       drowArcana: true,
-      terrorbladeArcana: hasTerrorbladeArcana(root),
-      techiesArcana: hasTechiesArcana(root)
+      terrorbladeArcana: !!published || hasTerrorbladeArcana(root),
+      techiesArcana: !!published || hasTechiesArcana(root)
     });
     Object.assign(
       manifest,
@@ -371,6 +398,17 @@ export async function publishStaticViewer(
     service.dispose();
   }
 }
+async function publishedViewer(base) {
+  const root = String(base).replace(/\/?$/, '/');
+  const json = async url => {
+    const response = await fetch(root + url);
+    if (!response.ok) throw Error('Published viewer: ' + url + ' ' + response.status);
+    return response.json();
+  };
+  const manifest = await json('manifest.json');
+  if (manifest.version !== 1 || !manifest.catalog) throw Error('Unsupported published viewer');
+  return { manifest, json };
+}
 async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
     args = process.argv.slice(2);
@@ -378,10 +416,13 @@ async function main() {
     arcanaOnly = args.includes('--arcana-only'),
     companionsOnly = args.includes('--companions-only'),
     effectsOnly = args.includes('--effects-only');
+  const additions = args.indexOf('--additions-to'),
+    additionsTo = additions < 0 ? null : args.splice(additions, 2)[1];
+  if (additions >= 0 && !/^https:\/\//.test(additionsTo ?? '')) throw Error('--additions-to needs the viewer URL');
   const filtered = args.filter(a => !['--missing', '--arcana-only', '--companions-only', '--effects-only'].includes(a));
   if (filtered.length && !(filtered.length === 2 && filtered[0] === '--hero'))
     throw Error(
-      'Usage: publish-static-viewer [--hero HERO_ID] [--missing] [--arcana-only] [--companions-only] [--effects-only]'
+      'Usage: publish-static-viewer [--hero HERO_ID] [--missing] [--arcana-only] [--companions-only] [--effects-only] [--additions-to URL]'
     );
   const config = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
   let stop = false;
@@ -402,6 +443,7 @@ async function main() {
       arcanaOnly,
       companionsOnly,
       effectsOnly,
+      additionsTo,
       stop: () => stop
     });
     console.log(JSON.stringify(result));

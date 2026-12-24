@@ -1,7 +1,8 @@
 import { dropsEyes, eyePoints, isCourierEyes, takesEyes } from '../particles/courier-eyes.mjs';
-import { EYE_LEFT, EYE_RIGHT, measuredEyes } from '../particles/hero-eyes.mjs';
+import { EYE_POINTS, measuredEyes } from '../particles/hero-eyes.mjs';
 import { enableDarkBlend, forceParticleColor } from '../particles/recolor.mjs';
 import { calibratePreviewMaterial } from './material-calibration.mjs';
+import { emptyImage, nativeMaterial } from './native-material.mjs';
 import { normalizeSnapshot } from './snapshot-data.mjs';
 import { sceneAnimations, sourceModel } from './scene-animations.mjs';
 const enc = new TextEncoder(),
@@ -126,6 +127,7 @@ export class SceneSource {
       'detail',
       'fresnel',
       'exponent',
+      'metal',
       'diffuseWarp',
       'cube'
     ])
@@ -180,11 +182,12 @@ export class SceneSource {
       images.set(index, name);
       return name;
     };
-    const texture = info => {
-      if (!info || !Number.isInteger(info.index)) return null;
-      const tex = json.textures?.[info.index];
-      return image(tex?.extensions?.EXT_texture_webp?.source ?? tex?.source);
+    const sourceOf = info => {
+      const tex = json.textures?.[info?.index];
+      return tex?.extensions?.EXT_texture_webp?.source ?? tex?.source;
     };
+    const texture = info => (Number.isInteger(info?.index) ? image(sourceOf(info)) : null);
+    let blankNormals = false;
     const materialByName = meta.materials ?? {};
     for (const [i, m] of (json.materials ?? []).entries()) {
       const original = m.name ?? 'material-' + i,
@@ -194,7 +197,10 @@ export class SceneSource {
           materialByName[original] ??
           materialByName[compiled(original)] ??
           Object.entries(materialByName).find(([n]) => materialStem(n) === materialStem(original))?.[1];
-      const embedded = { color: texture(base.baseColorTexture), normal: texture(m.normalTexture) },
+      const normalView = json.bufferViews?.[json.images?.[sourceOf(m.normalTexture)]?.bufferView],
+        blank = !!normalView && emptyImage(json.images[sourceOf(m.normalTexture)].mimeType, normalView.byteLength),
+        authored = register ? nativeMaterial(m.extras?.vmat) : null,
+        embedded = { color: texture(base.baseColorTexture), normal: blank ? null : texture(m.normalTexture) },
         descriptor = {
           ...embedded,
           previewLighting: register && owner !== 'pedestal',
@@ -203,11 +209,34 @@ export class SceneSource {
           specScale: base.roughnessFactor === undefined ? 0.2 : 0.2 * (1 - base.roughnessFactor),
           rimScale: 0.15,
           baseColor: rgba(base.baseColorFactor),
+          ...authored?.descriptor,
           ...(native?.descriptor ?? {})
         };
+      blankNormals ||= blank && register;
+      if (authored) {
+        for (const [field, file] of Object.entries(authored.textures))
+          if (file) {
+            this.files.set('textures/' + file, new URL('./assets/materials/' + file + '.webp', import.meta.url).href);
+            descriptor[field] = file;
+          }
+        // The masks the export keeps, one to a picture; the whole ones replace them when the server answers.
+        const glow = texture(m.emissiveTexture),
+          specular = texture(m.extensions?.KHR_materials_specular?.specularTexture);
+        if (glow && specular)
+          Object.assign(descriptor, {
+            masks: glow,
+            specular,
+            metal: texture(base.metallicRoughnessTexture),
+            partialMasks: true
+          });
+      }
       // The export may already hold the cutout in the base colour's alpha while the native flags are unset.
       if (!descriptor.alphaTest && m.alphaMode === 'MASK') descriptor.alphaTest = m.alphaCutoff ?? 0.5;
       if (m.alphaMode === 'BLEND') descriptor.translucent = true;
+      // The game draws the back of a face only where the material asks for it. A shell turned inside out
+      // (the glow around the ball of Automaton Oracle) covers what is in it when both sides are drawn.
+      const params = m.extras?.vmat?.IntParams;
+      if (params && !params.F_RENDER_BACKFACES && !m.doubleSided) descriptor.oneSided = true;
       // Models drawn by particles carry no descriptor, only the game's own flags. Without them a wind
       // swirl that should add light is drawn as a solid white sheet.
       const flags = native?.descriptor ? null : m.extras?.vmat?.IntParams;
@@ -245,6 +274,7 @@ export class SceneSource {
           descriptor[field] = name;
         }
       }
+      if (native?.images?.masks?.data) descriptor.partialMasks = false;
       if (!register && !native && !descriptor.color) {
         json.materials[i] = { name: id };
         this.warnings.push('Particle model material unavailable: ' + original);
@@ -288,6 +318,7 @@ export class SceneSource {
         hasSkeleton: !!json.skins?.some(s => s.joints?.length),
         model: model ?? sourceModel(glb.json),
         modelExplicit: !!(model || meta.sourceModel),
+        blankNormals,
         animations: (json.animations ?? []).map(a => ({ name: a.name })),
         metadata: meta
       });
@@ -331,7 +362,13 @@ export class SceneSource {
         if (a) attachments[name] = a;
       }
       if (Object.keys(attachments).length) this.manifest.attachments[owner] = attachments;
-      this.applyMaterials(owner, { ...data.materials, ...info.metadata.materials });
+      // Materials exported before version 2 hold no masks.
+      this.applyMaterials(
+        owner,
+        info.metadata.materialVersion >= 2
+          ? { ...data.materials, ...info.metadata.materials }
+          : { ...info.metadata.materials, ...data.materials }
+      );
       (this.manifest.wearableSequences ??= {})[owner] = data.sequences ?? info.metadata.sequences ?? [];
       if (owner === 'hero') {
         let clips = info.animations,
@@ -371,6 +408,7 @@ export class SceneSource {
           this.files.set('textures/' + name, 'data:' + (image.mime ?? 'image/png') + ';base64,' + image.data);
           descriptor[field] = name;
         }
+      if (native.images?.masks?.data) descriptor.partialMasks = false;
       this.manifest.materials[id] = this.sanitizeMaterial(calibratePreviewMaterial(descriptor, info.name), fallback);
     }
   }
@@ -498,12 +536,9 @@ export function effectSource(scene, entries, { glow = null } = {}) {
     if (entry.scope === 'hero' && takesEyes(packet.root)) {
       const own = (scene.manifest.attachments.hero ??= {}),
         placed = measuredEyes(scene.manifest.id);
-      let points = eyePoints(Object.keys(own));
-      if (!points && placed) {
-        for (const { name, bone, position } of placed)
-          own[name] = normalizeAttachment({ bones: [bone], offsets: [position] });
-        points = { attach_eye_l: EYE_LEFT, attach_eye_r: EYE_RIGHT };
-      }
+      for (const { name, bone, position, rotation } of placed ?? [])
+        own[name] = normalizeAttachment({ bones: [bone], offsets: [position], rotations: [rotation] });
+      const points = placed ? EYE_POINTS : eyePoints(Object.keys(own));
       if (!points) {
         warnings.push((entry.effectId ?? id) + ': у героя нет глаз');
         continue;

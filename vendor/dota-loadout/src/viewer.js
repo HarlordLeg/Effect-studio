@@ -88,7 +88,7 @@ void main() {
       uAmbientTint: { value: new THREE.Color() }, uShadowColor: { value: new THREE.Color() }, uUp: { value: new THREE.Vector3() },
     };
     this.toLight = new THREE.Vector3(0, 1, 1).normalize(); this.ambientDir = new THREE.Vector3(0, 1, 0);
-    this.sun = new THREE.DirectionalLight(0xffffff, 0); this.sun.castShadow = true; this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.02;
+    this.sun = new THREE.DirectionalLight(0xffffff, 0); this.sun.castShadow = true; this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0005; this.sun.shadow.normalBias = 0.02; this.sun.shadow.radius = 2;
     this.scene.add(this.sun, this.sun.target);
     this.time = { value: 0 }; this.clock = 0; this.paused = false; this.hero = null; this.loading = 0;
     this.view = { center: new THREE.Vector3(0, 2, 0), distance: 10, zoom: 1, zoomTarget: 1, pitch: 0 };
@@ -363,16 +363,22 @@ const fetchHero = (base) => fetchJson(base, 'hero.json');
 
 // ---------------------------------------------------------------- one hero
 // Textures at a scale below 1 are shrunk once loaded, before they reach the GPU (a phone's memory).
-const shrink = (scale) => (scale >= 1 ? undefined : (t) => {
+const shrink = (scale, manager = null) => (scale >= 1 ? undefined : (t) => {
   const img = t.image; if (!img?.width || Math.max(img.width, img.height) <= 64) return;
-  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
-  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); t.image = c; t.needsUpdate = true;
+  const width = Math.max(1, Math.round(img.width * scale)), height = Math.max(1, Math.round(img.height * scale));
+  // A canvas would empty what lies under a zero alpha, and the normal maps are all of that; a bitmap keeps it.
+  const canvas = () => { const c = document.createElement('canvas'); c.width = width; c.height = height; c.getContext('2d').drawImage(img, 0, 0, width, height); return c; };
+  const put = (image) => { t.image = image; t.needsUpdate = true; };
+  if (typeof createImageBitmap !== 'function') return put(canvas());
+  t.version = 0; manager?.itemStart(img.src); // the full size never reaches the GPU
+  createImageBitmap(img, { resizeWidth: width, resizeHeight: height, resizeQuality: 'high', premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+    .catch(canvas).then(put).finally(() => manager?.itemEnd(img.src));
 });
 export async function buildHero(manifest, url, manager, time, light, textureScale = 1, warm = null) {
   // Each texture once (particle models make materials of their own, many a second).
   const made = [], textureCache = new Map(), textureOf = (loader, address, scope = '') => (file, srgb = false) => {
     const href = address(`textures/${file}`), key = `${scope}${href}#${srgb}`; if (textureCache.has(key)) return textureCache.get(key);
-    const t = loader.load(href, shrink(textureScale)); t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 8; made.push(t); textureCache.set(key, t); return t;
+    const t = loader.load(href, shrink(textureScale, loader.manager)); t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 8; made.push(t); textureCache.set(key, t); return t;
   };
   const texture = textureOf(new THREE.TextureLoader(manager), url);
   // Cube maps from their strip of faces (+X −X +Y −Y +Z −Z in the game's axes), one of each.
@@ -382,6 +388,10 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
     const t = new THREE.CubeTexture(); t.colorSpace = THREE.SRGBColorSpace; cubes.set(key, t); made.push(t);
     new THREE.ImageLoader(loading).load(href, (img) => {
       const s = img.height; t.images = [0, 1, 2, 3, 4, 5].map((i) => { const c = document.createElement('canvas'); c.width = c.height = s; c.getContext('2d').drawImage(img, i * s, 0, s, s, 0, 0, s, s); return c; });
+      t.needsUpdate = true;
+    }, undefined, () => {
+      // A reflection newer than the site: an even grey one, or a metal would be black.
+      t.images = Array.from({ length: 6 }, () => { const c = document.createElement('canvas'); c.width = c.height = 1; const g = c.getContext('2d'); g.fillStyle = '#707070'; g.fillRect(0, 0, 1, 1); return c; });
       t.needsUpdate = true;
     });
     return t;
@@ -424,13 +434,13 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
       const mapped = mesh.skeleton.bones.map((b, i) => { if(!active.has(i))return b; const own = originalHeroBones[boneKey(b)] || originalHeroBones[b.name.toLowerCase()]; const knot = invokerKnot && boneKey(b) === 'topknot_0'; const anchor = privateRoot(b), privateBone = anchor === b; if (anchor) privateBones.set(boneKey(b), b); if (anchor && !privateBone) return b; if (own && !knot && !privateBone) return own; if (invokerKnot && b.parent && boneKey(b.parent) === 'topknot_0') return b; const parent = (knot && originalHeroBones.head_1) || (b.parent && (originalHeroBones[boneKey(b.parent)] || originalHeroBones[b.parent.name.toLowerCase()])) || (manifest.id==='morphling'&&/^shark_(?:r|l)(?:_back)?_01_jnt$/.test(boneKey(b))?bones.root:null);
         if (parent && !extra.some((x) => x.bone === b)) {
           // Where it hangs under the hero's bone, from the bind poses of the two: the item's own of
-          // that bone (its weapon's bone, Pugna's sceptre, bound otherwise than his default one's),
+          // that bone (its weapon's bone, Pugna's sceptre or Void's mace, bound otherwise than his default one's),
           // unless the item has only a stand-in of it at the origin (Tinker's Arcanic Resonance Beam:
           // its cannon's bones 4 m off, under the floor), then the hero's.
           const key = boneKey(parent), j = mesh.skeleton.bones.findIndex((x) => boneKey(x) === key);
           const at = (m) => new THREE.Vector3().setFromMatrixPosition(m.clone().invert());
           const own = j >= 0 ? mesh.skeleton.boneInverses[j] : null, hero = inverses[key];
-          const parentInverse = own && (knot || !hero || at(own).distanceTo(at(hero)) < 0.5) ? own : hero;
+          const parentInverse = own && (knot || !hero || at(own).length() > 0.05 || at(own).distanceTo(at(hero)) < 0.5) ? own : hero;
           const local = parentInverse ? parentInverse.clone().multiply(mesh.skeleton.boneInverses[i].clone().invert()) : null;
           extra.push({ bone: b, parent, key: boneKey(b), inverse: mesh.skeleton.boneInverses[i], local: privateBone ? null : local, privateBone });
         }
@@ -612,12 +622,17 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
     if (isCompanion(mesh)) othersBox.expandByPoint(point); else if (!isPedestal(mesh)) heroBox.expandByPoint(point);
   }
   if (heroBox.isEmpty()) heroBox.copy(box);
+  let ground=null;
   if (loaded.pedestal && manifest.studioPedestal) {
     // The asset's top is y=0, matching the hero's native ground plane. Floating
     // idle animations retain their authored height above it.
     const pedestal=loaded.pedestal.scene,radius=THREE.MathUtils.clamp(heroBox.getSize(new THREE.Vector3()).y*.48,.65,3);
     pedestal.scale.set(radius,radius,radius);turntable.updateMatrixWorld(true);
     box.copy(heroBox).union(new THREE.Box3().setFromObject(pedestal));
+    // In a match the ground hides what an effect puts under it (Zeus' clouds, Crystal Maiden's snow). Here it is a
+    // sheet drawn into the depth alone: after the pedestal, which stays whole, and before the effects.
+    ground=new THREE.Mesh(new THREE.CircleGeometry(60,48),new THREE.MeshBasicMaterial({colorWrite:false}));
+    ground.rotation.x=-Math.PI/2;ground.position.y=-.02;ground.renderOrder=5;turntable.add(ground);
   }
   // the pedestal is sized to the hero alone; the framing takes in those beside him
   if (!othersBox.isEmpty()) { heroBox.union(othersBox); box.union(othersBox); }
@@ -995,6 +1010,7 @@ export async function buildHero(manifest, url, manager, time, light, textureScal
       // A later event with the same model in the same animation takes over (Ringmaster's box: built, then broken).
       for (const p of props) p.at = currentName === p.sequence && current ? current.time - p.frame / 30 : -1;
       for (const p of props) { const later = props.some((q) => q !== p && q.file === p.file && q.sequence === p.sequence && q.frame > p.frame && q.at >= 0); p.scene.visible = p.at >= 0 && !later; if (p.scene.visible) p.mixer.setTime(p.at); }
+      if (ground) ground.visible = camera.position.y > 0;
       turntable.updateMatrixWorld(true); schedule();
       const origin = heroOrigin();
       const tick = list => {
