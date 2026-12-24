@@ -31,7 +31,7 @@ internal static class TesterAttachmentProfiles
         return null;
     }
 
-    static bool Rename(string prefix, string name) =>
+    internal static bool Rename(string prefix, string name) =>
         prefix == "harlord_void_mace_"
             ? name is "attach_plate_01" or "attach_plate_02" or "attach_plate_03" or "attach_sphere"
         : prefix.StartsWith("harlord_jugg_", StringComparison.Ordinal) ? name == "attach_core"

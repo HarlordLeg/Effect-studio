@@ -19,7 +19,8 @@ internal static class ModelMerge
         bool NeutralizeOriginalMorph = false,
         bool AttachMorphlingSharkRoots = false,
         string? SourceModel = null,
-        bool SkipParticleMetadata = false
+        bool SkipParticleMetadata = false,
+        Dictionary<string, string>? AttachmentAliases = null
     )
     {
         public string OriginalInput { get; init; } = Input;
@@ -33,7 +34,8 @@ internal static class ModelMerge
         string? SkeletonReference = null,
         string? HostModel = null,
         bool TesterImporterRoots = false,
-        string[]? HideHostMeshes = null
+        string[]? HideHostMeshes = null,
+        Dictionary<string, string>? HostAttachmentAliases = null
     );
 
     private sealed record Chunk(BlockType Type, byte[] Bytes);
@@ -547,9 +549,39 @@ internal static class ModelMerge
         return result;
     }
 
-    static KVObject[] NamespacedAttachments(Resource donor, byte[] bytes, Block block, string? prefix)
+    // A second name for a point, next to its own: two merged models may both call a point attach_eye_l, and the
+    // hero keeps only one point of a name. The effects of each model follow their own copy.
+    static IEnumerable<(string Name, KVObject Value)> AliasedAttachments(
+        IEnumerable<KVObject> rows,
+        IReadOnlyDictionary<string, string>? aliases,
+        IReadOnlySet<string> bones
+    )
+    {
+        foreach (var row in rows)
+            if (
+                aliases is not null
+                && row.TryGetValue("key", out var key)
+                && aliases.TryGetValue(Text(key), out var alias)
+                && row.TryGetValue("value", out var value)
+                && Values(value, "m_influenceNames").Select(Text).Where(n => n.Length > 0).All(bones.Contains)
+            )
+            {
+                value["m_name"] = new KVObject(alias);
+                yield return (alias, value);
+            }
+    }
+
+    static KVObject[] NamespacedAttachments(
+        Resource donor,
+        byte[] bytes,
+        Block block,
+        string? prefix,
+        IReadOnlyDictionary<string, string>? renamedBones = null
+    )
     {
         var mesh = Read(donor, bytes, block).Data.Root;
+        if (renamedBones?.Count > 0)
+            RenameMeshBones(mesh, renamedBones);
         TesterAttachmentProfiles.NamespaceMesh(mesh, prefix);
         return Values(mesh, "m_attachments");
     }
@@ -1158,13 +1190,31 @@ internal static class ModelMerge
                         b.Type == BlockType.MDAT && blocks.ContainsKey(donor.Blocks.IndexOf(b))
                     )
                 )
-                foreach (var attachment in NamespacedAttachments(donor, bytes, block, attachmentPrefix))
+                foreach (var attachment in NamespacedAttachments(donor, bytes, block, attachmentPrefix, renamedBones))
                     if (
                         attachment.TryGetValue("key", out var name)
                         && attachment.TryGetValue("value", out var value)
                         && selected.Add(Text(name))
                     )
                         attachmentOverrides[Text(name)] = value;
+            }
+            if (entry.AttachmentAliases is not null)
+            {
+                var bones = mergedBoneNames.Select(Text).ToHashSet(StringComparer.Ordinal);
+                foreach (
+                    var block in donor.Blocks.Where(b =>
+                        b.Type == BlockType.MDAT
+                        && (entry.MetadataOnly || blocks.ContainsKey(donor.Blocks.IndexOf(b)))
+                    )
+                )
+                foreach (
+                    var (name, value) in AliasedAttachments(
+                        NamespacedAttachments(donor, bytes, block, null, renamedBones),
+                        entry.AttachmentAliases,
+                        bones
+                    )
+                )
+                    attachmentOverrides.TryAdd(name, value);
             }
             var donorGroups = Values(source, "m_materialGroups");
             var donorMaterials =
@@ -1203,6 +1253,19 @@ internal static class ModelMerge
                             )
                         )
                     );
+        }
+        if (request.HostAttachmentAliases is not null)
+        {
+            var bones = Values(root["m_modelSkeleton"], "m_boneName").Select(Text).ToHashSet(StringComparer.Ordinal);
+            foreach (var block in host.Blocks.Where(b => b.Type == BlockType.MDAT))
+            foreach (
+                var (name, value) in AliasedAttachments(
+                    NamespacedAttachments(host, original, block, null),
+                    request.HostAttachmentAliases,
+                    bones
+                )
+            )
+                attachmentOverrides.TryAdd(name, value);
         }
         // A merged weapon is no longer a separate wearable entity. Its authored
         // attack attachments must replace colliding base-hand attachments.

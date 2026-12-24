@@ -1342,6 +1342,43 @@ internal static class ModelMergeTests
         Check(mesh["m_attachments"][0]["value"]["m_influenceNames"][0].ToString(null) == "staff");
         Check(mesh["m_attachments"][1]["value"]["m_influenceNames"][0].ToString(null) == "Spine_1");
         Check(mesh["m_attachments"].Values.Count() == 3);
+        // Two merged blades name the same point: the effect of each follows its own copy.
+        KVObject Effect(string entity, string point)
+        {
+            var driver = KVObject.Collection();
+            driver["m_entityName"] = new KVObject(entity);
+            driver["m_attachmentName"] = new KVObject(point);
+            var configuration = KVObject.Collection();
+            configuration["m_drivers"] = Array(driver);
+            var effect = KVObject.Collection();
+            effect["m_controlPointConfigurations"] = Array(configuration);
+            return effect;
+        }
+        string Point(KVObject effect) =>
+            effect["m_controlPointConfigurations"][0]["m_drivers"][0]["m_attachmentName"].ToString(null);
+        Dictionary<string, string> Alias(string name, string alias) =>
+            new(StringComparer.OrdinalIgnoreCase) { [name] = alias };
+        var points = new WearablePoints();
+        var hero = Alias("fire_attach", "hero_fire");
+        points.Add("right.vpcf", Alias("fire_attach", "right_fire"), hero);
+        points.Add("left.vpcf", Alias("fire_attach", "left_fire"), hero);
+        points.Add("both.vpcf", Alias("fire_attach", "right_fire"), hero);
+        points.Add("both.vpcf", Alias("fire_attach", "left_fire"), hero);
+        foreach (
+            var (file, entity, point, expected) in new[]
+            {
+                ("right.vpcf", "self", "fire_attach", "right_fire"),
+                ("left.vpcf", "self_with_wearables", "Fire_Attach", "left_fire"),
+                ("left.vpcf", "parent", "fire_attach", "hero_fire"),
+                ("left.vpcf", "self", "wheel", "wheel"),
+                ("both.vpcf", "self", "fire_attach", "fire_attach"),
+            }
+        )
+        {
+            var effect = Effect(entity, point);
+            points.Rename(file, effect);
+            Check(Point(effect) == expected);
+        }
         var header =
             "<!-- kv3 encoding:text:version{e21c7f3c-8a33-41c5-9977-a76d3a32aa0d} format:vmdlkeys4:version{9f5c1002-f19f-470c-bd42-c3c26c063d33} -->";
         var donorText =

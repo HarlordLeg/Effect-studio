@@ -216,6 +216,7 @@ internal static class TesterWearableHost
         var slots = new HashSet<string>();
         var reports = new List<object>();
         var notes = new List<string>();
+        var points = new WearablePoints();
         foreach (var host in q.Hosts)
         {
             var active = new List<Donor>();
@@ -302,6 +303,15 @@ internal static class TesterWearableHost
                         File.Copy(host.Input, host.Output, true);
                         break;
                     }
+                    var aliases = points.Plan(
+                        host.Input,
+                        donors.Select(d => new WearablePoints.Wearable(
+                            d.Input,
+                            d.SourceModel ?? d.Target,
+                            d.MetadataOnly,
+                            !d.RetainParticles
+                        ))
+                    );
                     File.WriteAllText(
                         merge,
                         JsonSerializer.Serialize(
@@ -311,6 +321,7 @@ internal static class TesterWearableHost
                                 output = host.Output,
                                 hostModel = host.Host,
                                 testerImporterRoots = true,
+                                hostAttachmentAliases = aliases.Host,
                                 meshes = q.Meshes,
                                 donors = donors.Select(d => new
                                 {
@@ -320,6 +331,7 @@ internal static class TesterWearableHost
                                     skipParticleMetadata = d.RetainParticles,
                                     matchBoneCase = true,
                                     overrideAttachments = true,
+                                    attachmentAliases = aliases.Wearables[d.Input],
                                 }),
                             }
                         )
@@ -327,6 +339,7 @@ internal static class TesterWearableHost
                     try
                     {
                         ModelMerge.Run(merge);
+                        points.Apply(host.Output, aliases);
                         break;
                     }
                     catch (InvalidDataException error)
@@ -435,6 +448,7 @@ internal static class TesterWearableHost
                 if (r.DataBlock is not ParticleSystem p)
                     throw new InvalidDataException("Expected particle");
                 bool changed = NativeImmortalParticles.Patch(p.Data) > 0;
+                changed |= file.Name is not null && points.Rename(Plain(file.Name), p.Data) > 0;
                 changed |=
                     TesterAttachmentProfiles.PatchForHost(
                         p.Data,

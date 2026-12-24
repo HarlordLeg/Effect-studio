@@ -150,7 +150,7 @@ internal static class GlobalCosmetics
         );
         // Native wearable previews contain attachment CPs and constant inputs.
         // Economy bindings may only describe CP0; preserve authored drivers and
-        // their entities/offsets, using schema entries for missing points only.
+        // their offsets, using schema entries for missing and differently placed points.
         var authoredPreview = preview ?? configs.Values.FirstOrDefault();
         if (
             respectEntity
@@ -163,8 +163,33 @@ internal static class GlobalCosmetics
             var merged = nativeDrivers.Values.ToList();
             var occupied = merged.Select(Index).ToHashSet();
             foreach (var driver in drivers.Values)
+            {
                 if (occupied.Add(Index(driver)))
+                {
                     merged.Add(driver);
+                    continue;
+                }
+                // items_game says where the game attaches an item's effect, as the viewer also reads it. An effect
+                // that looks through everything the hero wears names its points itself.
+                if (!driver.TryGetValue("m_attachmentName", out var wanted))
+                    continue;
+                var at = merged.FindIndex(m => Index(m) == Index(driver));
+                static string Of(KVObject row, string key, string fallback) =>
+                    row.TryGetValue(key, out var v) ? v.ToString(CultureInfo.InvariantCulture) : fallback;
+                var entity = Of(merged[at], "m_entityName", "self");
+                if (entity == "self_with_wearables")
+                    continue;
+                if (
+                    string.Equals(
+                        Of(merged[at], "m_attachmentName", ""),
+                        wanted.ToString(CultureInfo.InvariantCulture),
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                )
+                    merged[at]["m_entityName"] = driver["m_entityName"];
+                else
+                    merged[at] = driver;
+            }
             drivers = KVObject.Array(merged);
         }
         if (preview is null)
