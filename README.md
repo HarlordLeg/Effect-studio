@@ -11,7 +11,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-24-339933?logo=nodedotjs&logoColor=white)
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white)
 
-[**Open the site**](https://dota-studio.lol/) · [Report a bug](https://t.me/harlord_mods) · [Issues](https://github.com/HarlordLeg/Effect-studio/issues) · [Architecture](ARCHITECTURE.md)
+[**Open the site**](https://dota-studio.lol/) · [Report a bug](https://t.me/harlord_mods) · [Issues](https://github.com/HarlordLeg/Effect-studio/issues) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 </div>
 
@@ -124,7 +124,7 @@ The builder needs an installed Dota 2 and access to its game archives:
 
 ## Development
 
-This section is for the project owner and for developers with permission to work on the code. The terms for using the source are in [LICENSE](LICENSE).
+This section is for developers. The source is under the [GNU AGPL v3](LICENSE).
 
 **Requirements:** Windows x64, Node.js 24, .NET SDK 10, an installed Dota 2.
 
@@ -172,9 +172,12 @@ Embedding the viewer on another site: [SDK.md](SDK.md) and [SDK_GUIDE.md](SDK_GU
 ## Limitations and bug reports
 
 - The browser simulation does not support every particle operator, material or game scenario.
-- Complex skeletons, cloth physics, transformations and dependent models may need a dedicated compatibility profile.
+- The 3D preview does not simulate cloth physics; in the game, items keep their own.
+- Complex skeletons, transformations and dependent models may need a dedicated compatibility profile.
 - Some effects or models may display incorrectly even when the VPK builds successfully.
 - After a Dota 2 update, the exported data, the cache or the patcher may need updating.
+
+Report a bug through the [issue form](https://github.com/HarlordLeg/Effect-studio/issues/new/choose) or in [Telegram](https://t.me/harlord_mods).
 
 If a build fails, the error appears under the **Build VPK** button together with a **Bug report** button. When reporting, send the hero, the exact names of items and styles, and a screenshot or video; for a build error, the full error text; if the problem only shows in the game, the built VPK as well. Do not send tokens, passwords or private configuration.
 
@@ -188,11 +191,9 @@ If a build fails, the error appears under the **Build VPK** button together with
 
 ## Rights to the code and resources
 
-New code of the project's own, published under the current [LICENSE](LICENSE), has restricted terms of use: **all rights reserved**, and reuse in another project requires written permission from HarlordLeg. Using the official site and the official application for personal non-commercial builds is allowed within the LICENSE.
+Dota Effect Studio is free software under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`). You may use, study, change and share it. If you distribute a changed version, or let people use one over a network, you must offer them its source code under the same licence.
 
-**Versions previously published under MIT do not become closed retroactively.** Rights to previously licensed parts are kept; the former text is in [licenses/Effect-Studio-legacy-MIT.txt](licenses/Effect-Studio-legacy-MIT.txt). Third-party code keeps its own licences. Where a given part comes from is determined by the history and the notices, not only by the current root LICENSE.
-
-These terms apply to the specific protected code. They claim no exclusive rights to the idea of building VPKs, to the file format, or to an independent implementation of a similar tool.
+Parts published earlier under MIT also remain available under [their former terms](licenses/Effect-Studio-legacy-MIT.txt). Third-party code keeps its own licences, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Game models, textures, sounds and particles belong to Valve and other rights holders. Exporting to GLB or packing into a VPK does not change who owns these resources. The application's source licence does not automatically apply to the contents of a generated package.
 

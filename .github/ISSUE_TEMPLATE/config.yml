@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Telegram
+    url: https://t.me/harlord_mods
+    about: Questions and discussion / Вопросы и обсуждение
+  - name: Security / Безопасность
+    url: https://github.com/HarlordLeg/Effect-studio/security/policy
+    about: How to report a vulnerability privately / Как сообщить об уязвимости

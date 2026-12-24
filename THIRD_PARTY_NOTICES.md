@@ -6,6 +6,7 @@
 | Компонент | Использование | Лицензия / локальные уведомления |
 |---|---|---|
 | dota-loadout / justkiddingxd и участники | 3D-просмотр, материалы, анимации и частицы; локальные адаптации | MIT: [LICENSE](vendor/dota-loadout/LICENSE), [NOTICE](vendor/dota-loadout/NOTICE.md) |
+| [Dota 2 Mod Manager](https://github.com/dota2modmanager/dota2-mod-manager) | Части 3D-просмотра: свет, камера, фон и материалы героев; изменены для студии | GPL-3.0; совместима с AGPL-3.0 по разделу 13 обеих лицензий, эти части остаются под GPL-3.0 |
 | Three.js | Браузерный 3D-рендеринг | MIT: [THREE-LICENSE](public/viewer/licenses/THREE-LICENSE) |
 | ValveResourceFormat / Source 2 Viewer и его компоненты | Чтение, экспорт и изменение ресурсов Source 2 | [VRF-MIT](licenses/VRF-MIT.txt), [полный перечень зависимостей VRF](licenses/VRF-THIRD_PARTY_NOTICES.txt) |
 | Electron | Оболочка локального приложения | Собственные лицензии Electron, Chromium, Node.js и поставляемых компонентов; сохраняйте LICENSE и LICENSES.chromium.html из дистрибутива |
@@ -18,7 +19,7 @@
 
 Ранее опубликованные MIT-версии и MIT-лицензированные части сохраняют свои условия.
 Прежний текст: [Effect-Studio-legacy-MIT.txt](licenses/Effect-Studio-legacy-MIT.txt).
-Дата изменения корневого LICENSE сама по себе не делает ранее открытый код закрытым.
+Собственный код проекта распространяется под AGPL-3.0-only.
 Определяйте происхождение кода по истории репозитория и исходным уведомлениям.
 
 ## Игровые ресурсы и результаты экспорта

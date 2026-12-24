@@ -1,0 +1,37 @@
+name: Bug report / Ошибка
+description: Something looks wrong or does not build / Что-то выглядит не так или не собирается
+labels: [bug]
+body:
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where / Где
+      options:
+        - 3D preview / 3D-просмотр
+        - In the game / В игре
+        - Both / И там, и там
+        - Building the VPK / Сборка VPK
+        - The site itself / Сам сайт
+    validations:
+      required: true
+  - type: input
+    id: hero
+    attributes:
+      label: Hero / Герой
+  - type: textarea
+    id: items
+    attributes:
+      label: Items, styles, effects / Предметы, стили, эффекты
+      description: Exact names, as on the site / Точные названия, как на сайте
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what you expected / Что происходит и как должно быть
+      description: For a build error, paste its full text / Для ошибки сборки вставьте её текст целиком
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshot or video / Скриншот или видео
+      description: No tokens, passwords or private configuration / Без токенов, паролей и личных настроек
