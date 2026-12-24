@@ -88,6 +88,13 @@ Check(pa["m_PreEmissionOperators"][1]["_class"].ToString(null) == "C_OP_RemapCPt
 var once = pa.ToString();
 set.Invoke(null, new object?[] { pa, positions });
 Check(once == pa.ToString(), "Constant override not idempotent");
+var inherited = JsonSerializer.Deserialize(
+    "[{\"Particle\":\"particles/a.vpcf_c\",\"Point\":26,\"Position\":[7,7,7],\"KeepAuthored\":true}]",
+    posType.MakeArrayType()
+);
+pa["m_PreEmissionOperators"][0]["m_bUseWorldLocation"] = new KVObject(false);
+set.Invoke(null, new object?[] { pa, inherited });
+Check(once == pa.ToString(), "An arcana variant lost its own point value or stayed hero relative");
 var profiles = Method("ModelRootProfiles", "TesterAttachments");
 KVObject Skeleton(string root) => R(("m_boneName", A(new KVObject(root))), ("m_nParent", A(new KVObject(-1))));
 foreach (

@@ -13,7 +13,13 @@ internal static class WindrunnerFocusFire
 
     static double[] N(KVObject v) => v.Values.Select(x => x.ToDouble(CultureInfo.InvariantCulture)).ToArray();
 
-    private sealed record Request(string Input, string Output, string Template);
+    private static readonly (string Block, string Rows, string Name)[] Tables =
+    [
+        ("ASEQ", "m_localS1SeqDescArray", "m_sName"),
+        ("ANIM", "m_animArray", "m_name"),
+    ];
+
+    private sealed record Request(string Input, string Output, string Template, string Hero);
 
     public static void Run(string manifest)
     {
@@ -21,11 +27,59 @@ internal static class WindrunnerFocusFire
             File.ReadAllText(manifest),
             new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true }
         ) ?? throw new InvalidDataException("Invalid Focus Fire request");
-        Transfer(q.Input, q.Template, q.Output);
+        Transfer(q.Input, q.Template, q.Output, q.Hero);
     }
 
-    public static void Transfer(string input, string reference, string output)
+    static string[] Labels(KVObject row) =>
+        row["m_activityArray"].Values.Select(label => S(label["m_name"])).ToArray();
+
+    static string Signature(IEnumerable<string> labels) => string.Join("|", labels.Order(StringComparer.Ordinal));
+
+    // The template lost the conditions of its sequences: a cast, the bind pose and the poses of other
+    // items could all play as the arcana's idle. Conditions come from the installed game instead. The
+    // arcana's own rows win; the hero's row stays only where the arcana has none with the same labels.
+    internal static int RestoreActivities(
+        KVObject[] rows,
+        string name,
+        IReadOnlyCollection<KVObject> arcana,
+        IReadOnlyCollection<KVObject> hero
+    )
     {
+        Dictionary<string, KVObject> ByName(IEnumerable<KVObject> source) =>
+            source.GroupBy(row => S(row[name])).ToDictionary(g => g.Key, g => g.First());
+        var own = ByName(arcana);
+        var stock = ByName(hero);
+        var taken = arcana.Select(row => Signature(Labels(row))).ToHashSet();
+        var changed = 0;
+        foreach (var row in rows)
+        {
+            var before = Signature(Labels(row));
+            var id = S(row[name]);
+            var labels = KVObject.Array();
+            var source =
+                own.TryGetValue(id, out var mine) ? mine
+                : stock.TryGetValue(id, out var other) && !taken.Contains(Signature(Labels(other))) ? other
+                : null;
+            foreach (var label in source?["m_activityArray"].Values ?? [])
+                labels.Add(label);
+            row["m_activityArray"] = labels;
+            if (Signature(Labels(row)) != before)
+                changed++;
+        }
+        return changed;
+    }
+
+    static KVObject[] Rows(Resource r, byte[] bytes, (string Block, string Rows, string Name) table)
+    {
+        var block = r.Blocks.SingleOrDefault(b => b.Type.ToString() == table.Block);
+        return block is null ? [] : Read(r, bytes, block).Data.Root[table.Rows].Values.ToArray();
+    }
+
+    public static void Transfer(string input, string reference, string output, string heroPath)
+    {
+        using var hero = new Resource { FileName = heroPath };
+        hero.Read(heroPath);
+        var heroBytes = File.ReadAllBytes(heroPath);
         var bytes = File.ReadAllBytes(input);
         var source = File.ReadAllBytes(reference);
         using var host = new Resource { FileName = input };
@@ -57,7 +111,9 @@ internal static class WindrunnerFocusFire
                 var y = bv.Values.ElementAt(j);
                 var xx = x.IsArray ? N(x) : new[] { x.ToDouble(CultureInfo.InvariantCulture) };
                 var yy = y.IsArray ? N(y) : new[] { y.ToDouble(CultureInfo.InvariantCulture) };
-                bool same = xx.Length == yy.Length && xx.Zip(yy).All(p => Math.Abs(p.First - p.Second) < .001);
+                // Valve's recompiles move bones by thousandths of a unit; a real skeleton change is far larger.
+                double limit = key == "m_bonePosParent" ? .01 : .001;
+                bool same = xx.Length == yy.Length && xx.Zip(yy).All(p => Math.Abs(p.First - p.Second) < limit);
                 bool opposite =
                     xx.Length == yy.Length
                     && key == "m_boneRotParent"
@@ -114,6 +170,25 @@ internal static class WindrunnerFocusFire
                 target.Type,
                 source.AsSpan((int)from.Offset, (int)from.Size).ToArray()
             );
+        }
+        foreach (var table in Tables)
+        {
+            var from = donor.Blocks.Single(bl => bl.Type.ToString() == table.Block);
+            var binary = Read(donor, source, from);
+            var changed = RestoreActivities(
+                binary.Data.Root[table.Rows].Values.ToArray(),
+                table.Name,
+                Rows(host, bytes, table),
+                Rows(hero, heroBytes, table)
+            );
+            if (changed == 0)
+                continue;
+            var target = host.Blocks.Single(bl => bl.Type.ToString() == table.Block);
+            chunks[host.Blocks.IndexOf(target)] = (
+                target.Type,
+                HeroActivityRules.SerializeActivity(binary, source[(int)from.Offset])
+            );
+            Console.WriteLine($"{table.Block}: conditions of {changed} sequences restored");
         }
         Write(bytes, chunks, output);
         using var result = new Resource { FileName = output };

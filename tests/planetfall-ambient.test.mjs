@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyPlanetfallAmbient, planetfallSecondStyleAmbient as ambient } from '../lib/planetfall-ambient.mjs';
+import {
+  applyPlanetfallAmbient,
+  planetfallHead,
+  planetfallSecondStyleAmbient as ambient
+} from '../lib/planetfall-ambient.mjs';
 const host = 'models/heroes/earthshaker/earthshaker.vmdl_c';
 const choice = style => ({
   hero: { id: 'earthshaker', model: host },
   item: { slot: 'hero_base', planetfallArcanaStyle: style }
 });
+const head = { hero: { id: 'earthshaker' }, item: { slot: 'head', id: planetfallHead } };
 test('Planetfall style 2 binds only its hero ambient after merging, with no animation operation', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'planetfall-ambient-'));
   try {
@@ -45,7 +50,7 @@ test('Planetfall style 2 binds only its hero ambient after merging, with no anim
         return '';
       }
     };
-    await applyPlanetfallAmbient(builder, [choice(1)], files, dir, 'patcher', job);
+    await applyPlanetfallAmbient(builder, [choice(1), head], files, dir, 'patcher', job);
     assert.equal(calls, 1);
     assert.deepEqual(files.get(host), hero);
     assert.deepEqual(files.get('other.vmdl_c'), other);
@@ -60,6 +65,13 @@ test('Planetfall style 2 binds only its hero ambient after merging, with no anim
 });
 test('Planetfall style 1 and ordinary Earthshaker do not run the style 2 repair', async () => {
   const builder = { run: () => assert.fail('Unexpected patch') };
-  for (const rows of [[], [choice(0)], [{ hero: { id: 'earthshaker' }, item: { slot: 'weapon' } }]])
+  for (const rows of [
+    [],
+    [choice(0), head],
+    // Another head on the arcana takes the head's own particles away.
+    [choice(1)],
+    [choice(1), { hero: { id: 'earthshaker' }, item: { slot: 'head', id: 'game-14693' } }],
+    [{ hero: { id: 'earthshaker' }, item: { slot: 'weapon' } }]
+  ])
     await applyPlanetfallAmbient(builder, rows, new Map(), 'unused', 'unused', {});
 });

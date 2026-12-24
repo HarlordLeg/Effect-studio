@@ -284,4 +284,30 @@ Console.WriteLine(
     patch.Invoke(null, new object[] { root, null!, true });
     if (root["m_PreEmissionOperators"].Count != 0 || handoffTestDriver["m_entityName"].ToString(null) != "self")
         throw new Exception("Hero-launched effect still inherits wearable CPs");
+    // Two eyes, one child for each: the handoff is what puts the second child on the second eye.
+    var second = KVObject.Collection();
+    second["m_iControlPoint"] = new KVObject(1);
+    second["m_entityName"] = new KVObject("parent");
+    config["m_drivers"] = KVObject.Array(new[] { handoffTestDriver, second });
+    handoff["m_nNumControlPoints"] = new KVObject(2);
+    root["m_PreEmissionOperators"] = KVObject.Array(new[] { handoff });
+    patch.Invoke(null, new object[] { root, null!, true });
+    if (root["m_PreEmissionOperators"].Count != 1 || second["m_entityName"].ToString(null) != "self")
+        throw new Exception("Handoff of the effect's own points removed");
+}
+{
+    // Champion's Aura hides itself while its point is covered, as a point on a hero's face always is.
+    var show = assembly.GetType("ResourceRelocator")!.GetMethod(
+        "ShowInEyes",
+        BindingFlags.Static | BindingFlags.NonPublic
+    )!;
+    var glow = KVObject.Collection();
+    var renderer = KVObject.Collection();
+    renderer["_class"] = new KVObject("C_OP_RenderSprites");
+    renderer["VisibilityInputs"] = KVObject.Collection();
+    glow["m_Renderers"] = KVObject.Array(new[] { renderer });
+    if (!(bool)show.Invoke(null, new object[] { glow })! || renderer.ContainsKey("VisibilityInputs"))
+        throw new Exception("Eye glow still hides itself on a hero");
+    if ((bool)show.Invoke(null, new object[] { glow })! || glow["m_Renderers"].Count != 1)
+        throw new Exception("Eye glow without the setting was changed");
 }

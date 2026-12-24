@@ -71,10 +71,11 @@ test('head-only builds merge actual original arms, never the head already stored
         }
       },
       run: async (_, args) => {
-        if (args[0] === '--capabilities') return JSON.stringify({ modelMergeV5: true });
+        if (args[0] === '--capabilities') return JSON.stringify({ modelMergeV5: true, modelMergeWornSlotsV1: true });
         const q = JSON.parse(fs.readFileSync(args[1]));
         assert.equal(fs.readFileSync(q.input).subarray(16).toString(), 'base-body');
         assert.equal(q.donors.length, 1);
+        assert.deepEqual(q.wornSlots, ['head']);
         assert.equal(fs.readFileSync(q.donors[0].input).subarray(16).toString(), 'ORIGINAL ARMS');
         fs.writeFileSync(q.output, resource('body-plus-original-arms'));
       }

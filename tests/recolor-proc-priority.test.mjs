@@ -23,3 +23,14 @@ test('distinct proc colors, unrelated effects and different heroes remain explic
   ])
     assert.throws(() => particleOverridePlan(pair), /Конфликт замен/);
 });
+test('a gold and a plain Basher build together: the main hand supplies the shared proc', () => {
+  const gold = source.replace('am_basher', 'am_basher_gold');
+  const hand = (path, slot) => ({ ...choice(path), item: { ...choice(path).item, slot } });
+  for (const [main, off] of [
+    [gold, source],
+    [source, gold]
+  ]) {
+    const rows = [hand(main, 'weapon'), hand(off, 'offhand_weapon')];
+    for (const order of [rows, [...rows].reverse()]) assert.equal(particleOverridePlan(order).get(target).source, main);
+  }
+});

@@ -91,7 +91,11 @@ test('Widow of the Undermount Gloom hides the stock body only with both replacem
         store: { read: () => null },
         run: async (_, args) => {
           if (args[0] === '--capabilities')
-            return JSON.stringify({ modelMergeV5: true, modelMergeHideHostMeshesV1: true });
+            return JSON.stringify({
+              modelMergeWornSlotsV1: true,
+              modelMergeV5: true,
+              modelMergeHideHostMeshesV1: true
+            });
           const request = JSON.parse(fs.readFileSync(args[1]));
           assert.deepEqual(
             request.hideHostMeshes,
@@ -158,6 +162,7 @@ test('several missing-slot cosmetics produce one merged hero with no staging mod
       if (args[0] === '--capabilities')
         return JSON.stringify({
           modelMergeSharkRootsV1: true,
+          modelMergeWornSlotsV1: true,
           modelMergeV5: true,
           version: '1.1.0',
           legacyRaw: true,
@@ -227,6 +232,7 @@ test('Arc Warden keeps selected shoulders only in the merged body and clears the
             if (args[0] === '--capabilities')
               return JSON.stringify({
                 modelMergeSharkRootsV1: true,
+                modelMergeWornSlotsV1: true,
                 modelMergeV5: true,
                 modelMergeV2: true,
                 modelMergeV4: true
@@ -277,6 +283,7 @@ test('moving only the Arc Warden head preserves the original shoulder geometry i
           if (args[0] === '--capabilities')
             return JSON.stringify({
               modelMergeSharkRootsV1: true,
+              modelMergeWornSlotsV1: true,
               modelMergeV5: true,
               modelMergeV2: true,
               modelMergeV4: true
@@ -378,6 +385,7 @@ test('AA arms and selected shoulders pack together in both orders, retaining abi
           if (args[0] === '--capabilities')
             return JSON.stringify({
               modelMergeSharkRootsV1: true,
+              modelMergeWornSlotsV1: true,
               modelMergeV5: true,
               version: '1.1.0',
               legacyRaw: true,
@@ -447,7 +455,12 @@ test('external mesh dependencies reach the native merge manifest and temporary c
       let meshFile;
       const run = async (_, args) => {
         if (args[0] === '--capabilities')
-          return JSON.stringify({ modelMergeSharkRootsV1: true, modelMergeV5: true, modelMergeV2: supported });
+          return JSON.stringify({
+            modelMergeSharkRootsV1: true,
+            modelMergeWornSlotsV1: true,
+            modelMergeV5: true,
+            modelMergeV2: supported
+          });
         assert.equal(args[0], '--merge-models');
         const req = JSON.parse(fs.readFileSync(args[1]));
         meshFile = req.meshes[meshName];
@@ -494,6 +507,7 @@ test('merged Leshrac weapon requests authored attachment priority without enabli
           if (args[0] === '--capabilities')
             return JSON.stringify({
               modelMergeSharkRootsV1: true,
+              modelMergeWornSlotsV1: true,
               modelMergeV5: true,
               modelMergeV2: true,
               modelMergeV3: true
@@ -534,7 +548,12 @@ test('Wilding Tiger head gets an explicit neutral-orig morph profile; old patche
       store: { read: () => null },
       run: async (_, args) => {
         if (args[0] === '--capabilities')
-          return JSON.stringify({ modelMergeSharkRootsV1: true, modelMergeV5: true, modelMergeMorphV1: supported });
+          return JSON.stringify({
+            modelMergeSharkRootsV1: true,
+            modelMergeWornSlotsV1: true,
+            modelMergeV5: true,
+            modelMergeMorphV1: supported
+          });
         assert.equal(args[0], '--merge-models');
         const request = JSON.parse(fs.readFileSync(args[1]));
         assert.equal(request.donors[0].neutralizeOriginalMorph, true);
@@ -581,7 +600,12 @@ test('Pangolier merge opts into unique case matching for fk_pelvis / fk_Pelvis',
       store: { read: () => null },
       run: async (_, args) => {
         if (args[0] === '--capabilities')
-          return JSON.stringify({ modelMergeV5: true, modelMergeV2: true, modelMergeV4: true });
+          return JSON.stringify({
+            modelMergeWornSlotsV1: true,
+            modelMergeV5: true,
+            modelMergeV2: true,
+            modelMergeV4: true
+          });
         const request = JSON.parse(fs.readFileSync(args[1]));
         assert.equal(request.donors[0].matchBoneCase, true);
         assert.equal(request.donors[0].attachMorphlingSharkRoots, false);
@@ -613,7 +637,12 @@ test('Sven merge matches ankle_l to ankle_L before considering importer profiles
       store: { read: () => null },
       run: async (_, args) => {
         if (args[0] === '--capabilities')
-          return JSON.stringify({ modelMergeV5: true, modelMergeV2: true, modelMergeV4: true });
+          return JSON.stringify({
+            modelMergeWornSlotsV1: true,
+            modelMergeV5: true,
+            modelMergeV2: true,
+            modelMergeV4: true
+          });
         const request = JSON.parse(fs.readFileSync(args[1]));
         assert.equal(request.donors[0].matchBoneCase, true);
         assert.equal(request.donors[0].attachMorphlingSharkRoots, false);
@@ -645,7 +674,8 @@ test('Kunkka merge carries stable source identities through staged files and rej
       root: dir,
       store: { read: () => null },
       run: async (_, args) => {
-        if (args[0] === '--capabilities') return JSON.stringify({ modelMergeV5: true, modelMergeIdentityV1: current });
+        if (args[0] === '--capabilities')
+          return JSON.stringify({ modelMergeWornSlotsV1: true, modelMergeV5: true, modelMergeIdentityV1: current });
         assert.equal(args[0], '--merge-models');
         const request = JSON.parse(fs.readFileSync(args[1]));
         assert.equal(request.hostModel, h.model);

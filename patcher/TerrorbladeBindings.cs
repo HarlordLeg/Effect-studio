@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using ValveKeyValue;
 using ValveResourceFormat;
@@ -11,8 +12,15 @@ internal static class TerrorbladeBindings
 {
     private sealed record AttachmentSource(string Input, string[] Names);
 
-    // A new point on a bone of the model, in that bone's space.
-    private sealed record Point(string Name, string Bone, double[] Position);
+    // A new point that looks where the model looks: at Position in the space of Bone, or where the point From of the
+    // model Input is.
+    private sealed record Point(
+        string Name,
+        string? Bone = null,
+        double[]? Position = null,
+        string? Input = null,
+        string? From = null
+    );
 
     private sealed record Entry(
         string Input,
@@ -27,16 +35,44 @@ internal static class TerrorbladeBindings
 
     private static KVObject Row(params double[] values) => KVObject.Array(values.Select(v => new KVObject(v)));
 
+    private static Point Locate(Point point)
+    {
+        using var donor = new Resource { FileName = point.Input };
+        donor.Read(point.Input!);
+        foreach (var block in donor.Blocks.OfType<KeyValuesOrNTRO>().Where(b => b.Type.ToString() == "MDAT"))
+            if (block.Data.TryGetValue("m_attachments", out var rows))
+                foreach (var row in rows.Values)
+                    if (row["key"].ToString(CultureInfo.InvariantCulture) == point.From)
+                        return point with
+                        {
+                            Bone = row["value"]["m_influenceNames"][0].ToString(CultureInfo.InvariantCulture),
+                            Position = row["value"]
+                                ["m_vInfluenceOffsets"][0]
+                                .Values.Select(v => v.ToDouble(CultureInfo.InvariantCulture))
+                                .ToArray(),
+                        };
+        throw new InvalidDataException("Missing attachment: " + point.From);
+    }
+
     private static void AddPoints(Resource resource, HashSet<string> bones, Point[] points, HashSet<object> changed)
     {
         var meshes = resource.Blocks.OfType<KeyValuesOrNTRO>().Where(b => b.Type.ToString() == "MDAT").ToArray();
         if (meshes.Length == 0)
             throw new InvalidDataException("Model has no mesh of its own to add points to");
+        var turns = new Dictionary<string, Quaternion>(StringComparer.Ordinal);
+        foreach (var bone in ((Model)resource.DataBlock!).Skeleton.Bones)
+        {
+            var turn = Quaternion.Identity;
+            for (var at = bone; at is not null; at = at.Parent)
+                turn = at.Angle * turn;
+            turns[bone.Name] = Quaternion.Normalize(Quaternion.Inverse(turn));
+        }
+        points = points.Select(p => p.From is null ? p : Locate(p)).ToArray();
         foreach (var point in points)
         {
-            if (!bones.Contains(point.Bone))
+            if (point.Bone is null || !bones.Contains(point.Bone))
                 throw new InvalidDataException("Attachment bone missing: " + point.Bone);
-            if (point.Position.Length != 3)
+            if (point.Position?.Length != 3)
                 throw new InvalidDataException("Attachment position needs three numbers: " + point.Name);
         }
         var names = points.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -49,15 +85,16 @@ internal static class TerrorbladeBindings
                         array.Add(entry);
             foreach (var point in points)
             {
+                var turn = turns[point.Bone!];
                 var value = KVObject.Collection();
                 value["m_name"] = new KVObject(point.Name);
                 value["m_influenceNames"] = KVObject.Array(
-                    new[] { new KVObject(point.Bone), new KVObject(""), new KVObject("") }
+                    new[] { new KVObject(point.Bone!), new KVObject(""), new KVObject("") }
                 );
                 value["m_vInfluenceRotations"] = KVObject.Array(
-                    new[] { Row(0, 0, 0, 1), Row(0, 0, 0, 1), Row(0, 0, 0, 1) }
+                    new[] { Row(turn.X, turn.Y, turn.Z, turn.W), Row(0, 0, 0, 1), Row(0, 0, 0, 1) }
                 );
-                value["m_vInfluenceOffsets"] = KVObject.Array(new[] { Row(point.Position), Row(0, 0, 0), Row(0, 0, 0) });
+                value["m_vInfluenceOffsets"] = KVObject.Array(new[] { Row(point.Position!), Row(0, 0, 0), Row(0, 0, 0) });
                 value["m_influenceWeights"] = Row(1, 0, 0);
                 value["m_bInfluenceRootTransform"] = KVObject.Array(
                     new[] { new KVObject(false), new KVObject(false), new KVObject(false) }

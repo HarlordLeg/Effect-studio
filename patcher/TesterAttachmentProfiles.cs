@@ -1,3 +1,4 @@
+using System.Globalization;
 using ValveKeyValue;
 
 internal static class TesterAttachmentProfiles
@@ -56,6 +57,21 @@ internal static class TesterAttachmentProfiles
 
     internal static int PatchParticle(KVObject data) => PatchForHost(data, null, false);
 
+    private static bool DealsOwnPoints(KVObject handoff, KVObject configs)
+    {
+        int Number(KVObject node, string key, int missing) =>
+            node.TryGetValue(key, out var value) ? value.ToInt32(CultureInfo.InvariantCulture) : missing;
+        var count = Number(handoff, "m_nNumControlPoints", 1);
+        if (count < 2)
+            return false;
+        var own = new HashSet<int>();
+        foreach (var config in configs.Values)
+            if (config.TryGetValue("m_drivers", out var drivers))
+                foreach (var driver in drivers.Values)
+                    own.Add(Number(driver, "m_iControlPoint", 0));
+        return Enumerable.Range(Number(handoff, "m_nFirstSourcePoint", 0), count).All(own.Contains);
+    }
+
     internal static int PatchForHost(KVObject data, IReadOnlyDictionary<string, string>? identities, bool heroOwned)
     {
         if (!data.TryGetValue("m_controlPointConfigurations", out var configs))
@@ -103,12 +119,16 @@ internal static class TesterAttachmentProfiles
             }
         }
         // These are now hero-launched roots. A wearable-parent CP handoff
-        // would overwrite their explicit, namespaced hero bindings.
+        // would overwrite their explicit, namespaced hero bindings. One that deals
+        // several of those bindings out, a point per child (an eye each), stays:
+        // without it every child sits on the first point.
         if ((root || heroOwned) && data.TryGetValue("m_PreEmissionOperators", out var operators))
         {
             var keep = operators
                 .Values.Where(o =>
-                    !o.TryGetValue("_class", out var c) || c.ToString(null) != "C_OP_SetParentControlPointsToChildCP"
+                    !o.TryGetValue("_class", out var c)
+                    || c.ToString(null) != "C_OP_SetParentControlPointsToChildCP"
+                    || DealsOwnPoints(o, configs)
                 )
                 .ToArray();
             changed += operators.Count - keep.Length;

@@ -57,6 +57,8 @@ test('both Windranger arcana styles resolve all five Fluttering Breeze parts to 
     }
   }
 });
+const stock = Buffer.alloc(8, 7),
+  store = { read: name => (name === hero().model ? stock : null) };
 test('Focus Fire patch only runs for an arcana body, requires native support and cleans temporary input files', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wr-focus-test-')),
     h = hero(),
@@ -67,14 +69,22 @@ test('Focus Fire patch only runs for an arcana body, requires native support and
     assert.equal(needsWindrunnerFocusFire([{ hero: h, item: { id: 'game-19142', slot: 'weapon' } }]), false);
     assert.equal(needsWindrunnerFocusFire(rows), true);
     await assert.rejects(
-      () => applyWindrunnerFocusFire({ root: dir, run: async () => JSON.stringify({}) }, rows, files, dir, 'patcher'),
-      /windrunnerFocusFireV2/
+      () =>
+        applyWindrunnerFocusFire(
+          { root: dir, store, run: async () => JSON.stringify({}) },
+          rows,
+          files,
+          dir,
+          'patcher'
+        ),
+      /windrunnerFocusFireV3/
     );
     assert.equal(files.get(h.model), original);
     const b = {
       root: dir,
+      store,
       run: async (exe, args) => {
-        if (args[0] === '--capabilities') return JSON.stringify({ windrunnerFocusFireV2: true });
+        if (args[0] === '--capabilities') return JSON.stringify({ windrunnerFocusFireV3: true });
         assert.equal(args[0], '--windrunner-focusfire');
         const q = JSON.parse(fs.readFileSync(args[1]));
         assert.equal(
@@ -82,6 +92,7 @@ test('Focus Fire patch only runs for an arcana body, requires native support and
           fileURLToPath(new URL('../lib/arcana-templates/windrunner-focusfire.vmdl_c', import.meta.url))
         );
         assert.match(q.template, /windrunner-focusfire.vmdl_c$/);
+        assert.ok(fs.readFileSync(q.hero).equals(stock), 'sequence conditions come from the installed hero');
         fs.writeFileSync(q.output, Buffer.alloc(24, 2));
       }
     };
@@ -104,8 +115,9 @@ test('both selected arcana styles run the same animation-only patch; ordinary Wi
       let calls = 0;
       const builder = {
         root: dir,
+        store,
         run: async (exe, args) => {
-          if (args[0] === '--capabilities') return JSON.stringify({ windrunnerFocusFireV2: true });
+          if (args[0] === '--capabilities') return JSON.stringify({ windrunnerFocusFireV3: true });
           calls++;
           const q = JSON.parse(fs.readFileSync(args[1]));
           assert.ok(fs.readFileSync(q.input).equals(original));

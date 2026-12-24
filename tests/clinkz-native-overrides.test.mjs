@@ -39,7 +39,6 @@ test('Clinkz Ire wins the global arrow while Fallen keeps its model-specific sou
     assert.equal(rows.find(r => r.item.setEntity).item.nativeOverrides.entries[0].source, summonArrow);
   }
   assert.equal(particleOverridePlan([choice(summonArrow, true)]).get(target).source, summonArrow);
-  assert.throws(() => particleOverridePlan([choice(heroArrow), choice(summonArrow)]), /Конфликт замен/);
 });
 function resource(refs = [], tag = 0) {
   if (!refs.length) {

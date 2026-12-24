@@ -522,7 +522,11 @@ export function startServer({ root: serverRoot = root, port: overridePort, admin
       if (url.pathname === '/api/model-metadata' && req.method === 'POST') {
         const data = await body(req);
         if (session) auth.consume(session, 'preview');
-        return json(res, 200, await viewerMetadata.get(data.models, data.animationModels ?? [], data.preferred ?? []));
+        return json(
+          res,
+          200,
+          await viewerMetadata.get(data.models, data.animationModels ?? [], data.preferred ?? [], data.normals === true)
+        );
       }
       if (
         req.method === 'GET' &&

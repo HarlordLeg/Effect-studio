@@ -13,8 +13,7 @@ internal static class HeroActivities
         string Input,
         string Output,
         string[] Modifiers,
-        Trail[]? Trails = null,
-        string? AnimationTemplate = null
+        Trail[]? Trails = null
     );
 
     private static string Text(KVObject value, string key) => value[key].ToString(CultureInfo.InvariantCulture);
@@ -83,59 +82,6 @@ internal static class HeroActivities
         return selected.Count;
     }
 
-    internal static void ValidateSkeleton(KVObject target, KVObject donor)
-    {
-        var count = donor["m_boneName"].Count;
-        var hostCount = target["m_boneName"].Count;
-        if (count == 0 || hostCount < count)
-            throw new InvalidDataException("Skullbasher animation skeleton is incomplete");
-        // ModelMerge appends wearable bones without changing the original hero
-        // indices. Raw donor animation blocks remain valid for this exact prefix.
-        foreach (var key in new[] { "m_boneName", "m_nParent" })
-            if (
-                target[key].Count != hostCount
-                || donor[key].Count != count
-                || !target[key]
-                    .Values.Take(count)
-                    .Select(v => v.ToString(CultureInfo.InvariantCulture))
-                    .SequenceEqual(donor[key].Values.Select(v => v.ToString(CultureInfo.InvariantCulture)))
-            )
-                throw new InvalidDataException("Skullbasher animation skeleton mismatch: " + key);
-        foreach (var key in new[] { "m_bonePosParent", "m_boneRotParent", "m_boneScaleParent" })
-        {
-            var host = target.TryGetValue(key, out var h) ? h.Values.ToArray() : [];
-            var source = donor.TryGetValue(key, out var d) ? d.Values.ToArray() : [];
-            if (key == "m_boneScaleParent")
-            {
-                if (host.Length == 0)
-                    host = Enumerable.Range(0, hostCount).Select(_ => new KVObject(1f)).ToArray();
-                if (source.Length == 0)
-                    source = Enumerable.Range(0, count).Select(_ => new KVObject(1f)).ToArray();
-            }
-            if (host.Length != hostCount || source.Length != count)
-                throw new InvalidDataException("Skullbasher animation bind pose is incomplete: " + key);
-            var a = host.Take(count).SelectMany(Numbers).ToArray();
-            var b = source.SelectMany(Numbers).ToArray();
-            if (
-                a.Length != b.Length
-                || a.Where((v, i) => !double.IsFinite(v) || !double.IsFinite(b[i]) || Math.Abs(v - b[i]) > .001).Any()
-            )
-                throw new InvalidDataException("Skullbasher animation bind pose mismatch: " + key);
-        }
-    }
-
-    private static IEnumerable<double> Numbers(KVObject value)
-    {
-        if (value.IsArray)
-        {
-            foreach (var child in value.Values)
-            foreach (var number in Numbers(child))
-                yield return number;
-        }
-        else
-            yield return value.ToDouble(CultureInfo.InvariantCulture);
-    }
-
     private static KVObject ActivityData(Block block) =>
         block is KeyValuesOrNTRO kv ? kv.Data
         : block is BinaryKV3 binary ? binary.Data.Root
@@ -159,14 +105,16 @@ internal static class HeroActivities
         }
     }
 
-    private static void RunDarkclaw(Request request)
+    // The labels are edited in the installed game's own model. A stored copy of
+    // the animations would go stale with the next game update.
+    private static void Select(Request request, string expectedModel, IReadOnlySet<string> modifiers)
     {
         var bytes = File.ReadAllBytes(request.Input);
         using var resource = new Resource { FileName = request.Input };
         resource.Read(request.Input);
-        if (resource.DataBlock is not Model model || Text(model.Data, "m_name") != "models/heroes/dazzle/dazzle.vmdl")
-            throw new InvalidDataException("Expected base Dazzle model");
-        var changed = new HashSet<object>();
+        if (resource.DataBlock is not Model model || Text(model.Data, "m_name") != expectedModel)
+            throw new InvalidDataException("Expected hero model: " + expectedModel);
+        var payloads = new Dictionary<object, byte[]>();
         var snapshots = new Dictionary<string, string>();
         var expected = new Dictionary<string, string>();
         foreach (var (type, key) in new[] { ("ASEQ", "m_localS1SeqDescArray"), ("ANIM", "m_animArray") })
@@ -174,12 +122,33 @@ internal static class HeroActivities
             var block = resource.Blocks.Single(b => b.Type.ToString() == type);
             var data = ActivityData(block);
             snapshots[type] = Payload(block, key);
-            Bake(data, new HashSet<string> { "darkclaw" }, key);
-            changed.Add(block);
+            Bake(data, modifiers, key);
+            var binary = new BinaryKV3(block.Type)
+            {
+                Resource = resource,
+                Offset = block.Offset,
+                Size = block.Size,
+            };
+            using (var reader = new BinaryReader(new MemoryStream(bytes)))
+            {
+                reader.BaseStream.Position = block.Offset;
+                binary.Read(reader);
+            }
+            Bake(binary.Data.Root, modifiers, key);
+            // The game rejects the single Zstd frame of the default writer
+            // ("Bad KV3 data ... Decompression failure") and shows ERROR.
+            payloads[block] = HeroActivityRules.SerializeActivity(binary, bytes[(int)block.Offset]);
             expected[type] = block.ToString()!;
         }
         using (var output = File.Create(request.Output))
-            Program.SerializePatchedResource(resource, bytes, output, false, changed, preserveMetadata: true);
+            Program.SerializePatchedResource(
+                resource,
+                bytes,
+                output,
+                false,
+                preserveMetadata: true,
+                rawBlocks: payloads
+            );
         using var check = new Resource { FileName = request.Output };
         check.Read(request.Output);
         var written = File.ReadAllBytes(request.Output);
@@ -189,14 +158,14 @@ internal static class HeroActivities
             var after = check.Blocks[i];
             var type = before.Type.ToString();
             if (before.Type != after.Type)
-                throw new InvalidDataException("Dazzle block order changed");
+                throw new InvalidDataException("Hero block order changed");
             if (snapshots.TryGetValue(type, out var snapshot))
             {
                 var key = type == "ASEQ" ? "m_localS1SeqDescArray" : "m_animArray";
                 if (expected[type] != after.ToString())
-                    throw new InvalidDataException("Dazzle activity serialization mismatch: " + type);
+                    throw new InvalidDataException("Hero activity serialization mismatch: " + type);
                 if (snapshot != Payload(after, key))
-                    throw new InvalidDataException("Dazzle animation payload changed: " + type);
+                    throw new InvalidDataException("Hero animation payload changed: " + type);
             }
             else if (
                 before.Size != after.Size
@@ -204,9 +173,11 @@ internal static class HeroActivities
                     .AsSpan((int)before.Offset, (int)before.Size)
                     .SequenceEqual(written.AsSpan((int)after.Offset, (int)after.Size))
             )
-                throw new InvalidDataException("Dazzle payload changed: " + type);
+                throw new InvalidDataException("Hero payload changed: " + type);
         }
-        Console.WriteLine("[OK] Darkclaw activities selected; animation tracks, geometry and skeleton preserved");
+        Console.WriteLine("[OK] Activities selected ("
+                + string.Join(", ", modifiers)
+                + "); animation tracks, geometry and skeleton preserved");
     }
 
     public static void Run(string manifest)
@@ -218,77 +189,12 @@ internal static class HeroActivities
         var modifiers = request.Modifiers.ToHashSet(StringComparer.Ordinal);
         if (modifiers.SetEquals(new[] { "darkclaw" }))
         {
-            RunDarkclaw(request);
+            Select(request, "models/heroes/dazzle/dazzle.vmdl", modifiers);
             return;
         }
         if (modifiers.Count == 0 || modifiers.Any(m => m is not ("basher" or "offhand_basher")))
             throw new InvalidDataException("Unsupported hero activity modifier");
-        var bytes = File.ReadAllBytes(request.Input);
-        using var resource = new Resource { FileName = request.Input };
-        resource.Read(request.Input);
-        if (
-            resource.DataBlock is not Model model
-            || Text(model.Data, "m_name") != "models/heroes/antimage/antimage.vmdl"
-        )
-            throw new InvalidDataException("Expected base Anti-Mage model");
-        if (request.AnimationTemplate is null)
-            throw new InvalidDataException("Skullbasher animation template required");
-        var donorBytes = File.ReadAllBytes(request.AnimationTemplate);
-        using var donor = new Resource { FileName = request.AnimationTemplate };
-        donor.Read(request.AnimationTemplate);
-        if (donor.DataBlock is not Model donorModel)
-            throw new InvalidDataException("Expected animation donor model");
-        ValidateSkeleton(model.Data["m_modelSkeleton"], donorModel.Data["m_modelSkeleton"]);
-        var rawBlocks = new Dictionary<object, byte[]>();
-        foreach (var type in new[] { "ANIM", "ASEQ", "AGRP" })
-        {
-            var target = resource.Blocks.Single(b => b.Type.ToString() == type);
-            var source = donor.Blocks.Single(b => b.Type.ToString() == type);
-            rawBlocks[target] = donorBytes.AsSpan((int)source.Offset, (int)source.Size).ToArray();
-        }
-        // Compiled animation events can refer to donor particles by their IDs.
-        // Keep base references and add only the event resources, never donor materials.
-        if (resource.ExternalReferences is null || donor.ExternalReferences is null)
-            throw new InvalidDataException("Animation model references missing");
-        foreach (
-            var reference in donor.ExternalReferences.ResourceRefInfoList.Where(r =>
-                r.Name.EndsWith(".vpcf", StringComparison.Ordinal) || r.Name.EndsWith(".vsnd", StringComparison.Ordinal)
-            )
-        )
-            if (!resource.ExternalReferences.ResourceRefInfoList.Any(r => r.Id == reference.Id))
-                resource.ExternalReferences.ResourceRefInfoList.Add(
-                    new ResourceExtRefList.ResourceReferenceInfo { Id = reference.Id, Name = reference.Name }
-                );
-        using (var output = File.Create(request.Output))
-            Program.SerializePatchedResource(
-                resource,
-                bytes,
-                output,
-                false,
-                new HashSet<object> { resource.ExternalReferences },
-                preserveMetadata: true,
-                rawBlocks: rawBlocks
-            );
-        using var check = new Resource { FileName = request.Output };
-        check.Read(request.Output);
-        var written = File.ReadAllBytes(request.Output);
-        for (var i = 0; i < resource.Blocks.Count; i++)
-        {
-            var before = resource.Blocks[i];
-            var after = check.Blocks[i];
-            if (before.Type != after.Type)
-                throw new InvalidDataException("Hero block order changed");
-            var expected = rawBlocks.TryGetValue(before, out var raw)
-                ? raw
-                : bytes.AsSpan((int)before.Offset, (int)before.Size).ToArray();
-            if (before.Type.ToString() == "RERL")
-                continue;
-            if (
-                after.Size != expected.Length
-                || !expected.AsSpan().SequenceEqual(written.AsSpan((int)after.Offset, (int)after.Size))
-            )
-                throw new InvalidDataException("Hero payload changed: " + before.Type);
-        }
+        Select(request, "models/heroes/antimage/antimage.vmdl", modifiers);
         foreach (var trail in request.Trails ?? [])
         {
             using var particle = new Resource { FileName = trail.Input };
@@ -307,6 +213,5 @@ internal static class HeroActivities
                 preserveMetadata: true
             );
         }
-        Console.WriteLine("[OK] Skullbasher compiled animations copied; base geometry and materials preserved");
     }
 }

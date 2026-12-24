@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { eyePoints } from '../public/particles/courier-eyes.mjs';
+import { eyePoints, ownColor, takesEyes } from '../public/particles/courier-eyes.mjs';
 import { enableDarkBlend, forceParticleColor } from '../public/particles/recolor.mjs';
 import { effectSource, SceneSource } from '../public/viewer/scene-source.mjs';
 const fixture = () => ({
@@ -167,6 +167,8 @@ test('eye gems sit in the eyes of the hero, and the Roshan effects leave their e
   assert.deepEqual(points(system(glow, [], ['attach_eyeL', 'attach_eyeR'])), ['attach_eyeL', 'attach_eyeR']);
   assert.deepEqual(points(system(glow, [], ['attach_eyes'])), ['attach_eyes', 'attach_eyes']);
   assert.equal(eyePoints(['attach_hitloc']), null);
+  assert.ok(takesEyes('particles/econ/courier/courier_trail_int_2012/courier_trail_international_2012.vpcf'));
+  assert.ok(ownColor(glow + '.vpcf') && !ownColor(roshan + 'ambient.vpcf'));
   assert.equal(system(glow, [], ['attach_hitloc'], 'bane'), null);
   assert.deepEqual(points(system(glow, [], ['attach_hitloc'], 'juggernaut')), ['harlord_eye_l', 'harlord_eye_r']);
 });

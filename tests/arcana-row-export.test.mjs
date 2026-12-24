@@ -95,6 +95,10 @@ test('completed rows survive exporter restart; a different overlay or changed ga
     fs.appendFileSync(path.join(f.root, 'game.vpk'), 'new version');
     await createArcanaRowExporter({ ...f, run })(f.row, f.overlay);
     assert.equal(calls, 3);
+    // A rebuilt bridge keeps its launcher byte for byte; only the library changes.
+    fs.writeFileSync(path.join(f.root, 'bridge.dll'), 'rebuilt');
+    await createArcanaRowExporter({ ...f, run })(f.row, f.overlay);
+    assert.equal(calls, 4);
   } finally {
     fs.rmSync(f.root, { recursive: true, force: true });
   }
@@ -210,6 +214,7 @@ async function publisherFixture() {
     'static-viewer': `import fs from'node:fs';import path from'node:path';import crypto from'node:crypto';export const writeStaticFile=(dir,data,ext)=>{const file=crypto.createHash('sha256').update(data).digest('hex')+'.'+ext;fs.writeFileSync(path.join(dir,file),data);return{url:file};};export const atomicJson=(file,data)=>{fs.writeFileSync(file+'.tmp',JSON.stringify(data));fs.renameSync(file+'.tmp',file);};export const publishCatalogIndex=()=>({});`,
     'rubick-arcana': `export const rubickArcanaChoices=()=>[];`,
     'admin-arcanas': `export const adminArcanaChoices=()=>[];`,
+    'planetfall-preview': `export const preparePlanetfallPreview=()=>{throw Error('Only Earthshaker is split');};`,
     replacement: `export const replacementTarget=(hero,item)=>item.replacesModel;`
   };
   const hook = `import{registerHooks}from'node:module';const stubs=${JSON.stringify(stubs)};registerHooks({resolve(s,c,next){const key=s.split('/').pop().replace(/\\.mjs$/,'');return Object.hasOwn(stubs,key)?{url:'des-test:'+key,shortCircuit:true}:next(s,c);},load(url,c,next){return url.startsWith('des-test:')?{format:'module',source:stubs[url.slice(9)],shortCircuit:true}:next(url,c);}});`;
@@ -327,4 +332,14 @@ test('without continue flag an optional item failure still stops publication and
   } finally {
     fs.rmSync(f.root, { recursive: true, force: true });
   }
+});
+test('--base-only needs a hero and excludes --all-items', () => {
+  const styles = { earthshaker: [0, 1] };
+  assert.deepEqual(parseArcanaPublishArgs(['--hero', 'earthshaker', '--base-only'], styles), {
+    hero: 'earthshaker',
+    style: undefined,
+    baseOnly: true
+  });
+  for (const args of [['--base-only'], ['--hero', 'earthshaker', '--base-only', '--all-items']])
+    assert.throws(() => parseArcanaPublishArgs(args, styles), /--base-only/);
 });

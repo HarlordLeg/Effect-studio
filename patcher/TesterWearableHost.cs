@@ -75,11 +75,43 @@ internal static class TesterWearableHost
                 && source == "models/items/invoker/immortal_arms_ti7/immortal_arms_ti7.vmdl";
     }
 
-    internal static bool HasCloth(Resource resource) =>
-        resource.Blocks.Any(b =>
-            b.Type == ValveResourceFormat.BlockType.PHYS
-            && (b.ToString()?.Contains("m_cloth", StringComparison.OrdinalIgnoreCase) ?? false)
-        );
+    internal static bool HasCloth(Resource resource) => SimulatedBones(resource).Count > 0;
+
+    // Bones the wearable's own softbody moves (cloth, chains, hanging glass). The first m_nStaticNodes controls follow
+    // the skeleton, the rest are simulated.
+    internal static HashSet<string> SimulatedBones(Resource resource)
+    {
+        var bones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var block = resource.Blocks.FirstOrDefault(b => b.Type == ValveResourceFormat.BlockType.PHYS);
+        var data = block switch
+        {
+            BinaryKV3 kv => kv.Data.Root,
+            ValveResourceFormat.ResourceTypes.PhysAggregateData phys => phys.Data,
+            _ => null,
+        };
+        if (
+            data is null
+            || !data.TryGetValue("m_pFeModel", out var model)
+            || model.ValueType != KVValueType.Collection
+            || !model.TryGetValue("m_CtrlName", out var controls)
+        )
+            return bones;
+        var still = model.TryGetValue("m_nStaticNodes", out var count)
+            ? count.ToInt32(System.Globalization.CultureInfo.InvariantCulture)
+            : 0;
+        foreach (var name in controls.Values.Skip(still))
+            bones.Add(name.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return bones;
+    }
+
+    // An effect of a wearable that keeps its own model still runs on the hero, where it survives Hex. It has to stay on
+    // the wearable when one of its points hangs on a bone that only the wearable moves.
+    internal static bool PointsMoveWithWearable(Model model, IReadOnlySet<string> simulated, IReadOnlySet<string> host) =>
+        model
+            .GetEmbeddedMeshes()
+            .SelectMany(m => m.Mesh.Attachments.Values)
+            .SelectMany(a => a)
+            .Any(i => simulated.Contains(i.Name) || !host.Contains(i.Name));
 
     internal static int[] DonorOrder(KVObject host, IReadOnlyList<KVObject> donors)
     {
@@ -220,6 +252,12 @@ internal static class TesterWearableHost
         foreach (var host in q.Hosts)
         {
             var active = new List<Donor>();
+            using var baseModel = new Resource { FileName = host.Input };
+            baseModel.Read(host.Input);
+            var hostBones = ((Model)baseModel.DataBlock!)
+                .Data["m_modelSkeleton"]["m_boneName"]
+                .Values.Select(v => v.ToString(null))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var d in host.Donors)
             {
                 using var resource = new Resource { FileName = d.Input };
@@ -227,10 +265,11 @@ internal static class TesterWearableHost
                 if (resource.DataBlock is not Model model)
                     throw new InvalidDataException("Wearable must be a model");
                 var preserveRuntime = PreserveRuntimeModel(host.Host, d.SourceModel);
+                var simulated = SimulatedBones(resource);
                 var independent =
                     preserveRuntime
                     || d.IndependentRuntime
-                    || HasCloth(resource)
+                    || simulated.Count > 0
                     || IndependentCloth(host.Host, d.SourceModel);
                 active.Add(
                     d with
@@ -239,7 +278,7 @@ internal static class TesterWearableHost
                         MetadataOnly = independent || MetadataOnly(d.MetadataOnly, model.Data),
                         RetainParticles =
                             preserveRuntime
-                            || HasCloth(resource)
+                            || simulated.Count > 0 && PointsMoveWithWearable(model, simulated, hostBones)
                             || IndependentCloth(host.Host, d.SourceModel)
                             || d.IndependentRuntime
                                 && (

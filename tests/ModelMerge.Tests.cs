@@ -48,6 +48,25 @@ internal static class ModelMergeTests
             );
             Check(model["m_nDefaultMeshGroupMask"].ToUInt64(null) == 49);
         }
+        { // A merged head stays while the game keeps picking the body's own one (Primal Beast).
+            var model = KVObject.Collection();
+            model["m_meshGroups"] = Array(
+                new KVObject("head_@0_#&0"),
+                new KVObject("head_@1_#&1"),
+                new KVObject("autodefault")
+            );
+            model["m_refMeshGroupMasks"] = Array(
+                new KVObject(1UL),
+                new KVObject(2UL),
+                new KVObject(4UL),
+                new KVObject(5UL)
+            );
+            ulong[] Masks() => [.. model["m_refMeshGroupMasks"].Values.Select(mask => mask.ToUInt64(null))];
+            ModelMerge.WearSlots(model, ["arms"]);
+            Check(Masks().SequenceEqual(new ulong[] { 1, 2, 4, 5 }));
+            ModelMerge.WearSlots(model, ["head"]);
+            Check(Masks().SequenceEqual(new ulong[] { 0, ulong.MaxValue, 4, 5 }));
+        }
         { // Original skeletons collected from the user's installed Dota archives.
             var fixture = Path.Combine(Directory.GetCurrentDirectory(), "tests", "fixtures", "sven-arbiter-skeletons.json");
             if (!File.Exists(fixture))

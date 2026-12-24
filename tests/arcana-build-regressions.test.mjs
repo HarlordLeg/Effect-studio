@@ -38,15 +38,28 @@ test('explicit Immortal replaces only the overlapping arcana ability and preserv
     );
   }
 });
-test('conflicting explicit items still require their existing priority selection', () => {
+test('two explicit items of one hero share one effect file: the main weapon supplies it and the loss is reported', () => {
+  const head = make('game-a', 'head', 'particles/a.vpcf_c'),
+    weapon = make('game-b', 'weapon', 'particles/b.vpcf_c');
+  for (const rows of [
+    [head, weapon],
+    [weapon, head]
+  ]) {
+    const shared = [],
+      plan = particleOverridePlan(preferEquippedArcanaParticles(rows), (winner, loser) =>
+        shared.push([winner.item.id, loser.item.id])
+      );
+    assert.equal(plan.get('particles/ability.vpcf_c').source, 'particles/b.vpcf_c');
+    assert.deepEqual(shared, [['game-b', 'game-a']]);
+  }
+});
+test('items of different heroes that claim one effect still conflict', () => {
   assert.throws(
     () =>
-      particleOverridePlan(
-        preferEquippedArcanaParticles([
-          make('game-a', 'head', 'particles/a.vpcf_c'),
-          make('game-b', 'weapon', 'particles/b.vpcf_c')
-        ])
-      ),
+      particleOverridePlan([
+        make('game-a', 'head', 'particles/a.vpcf_c', 'axe'),
+        make('game-b', 'weapon', 'particles/b.vpcf_c', 'lina')
+      ]),
     /Конфликт/
   );
 });

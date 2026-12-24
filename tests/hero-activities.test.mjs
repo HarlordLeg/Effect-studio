@@ -61,11 +61,6 @@ test('a cosmetic-only golden pair exports one patched hero at the original path,
     ]);
     fs.writeFileSync(path.join(temp, 'game.vpk'), packVpk(assets));
     fs.writeFileSync(path.join(temp, 'patcher'), 'stub');
-    fs.mkdirSync(path.join(temp, 'data', 'animation-templates'), { recursive: true });
-    fs.writeFileSync(
-      path.join(temp, 'data', 'animation-templates', 'antimage-skullbasher.vpk'),
-      packVpk(new Map([[hero.model, original]]))
-    );
     fs.writeFileSync(
       path.join(temp, 'catalog.json'),
       JSON.stringify({ heroes: [{ ...hero, items: choices.map(c => c.item) }], effects: [] })
@@ -93,7 +88,6 @@ test('a cosmetic-only golden pair exports one patched hero at the original path,
       const request = JSON.parse(fs.readFileSync(args[1]));
       assert.deepEqual(request.modifiers, ['basher', 'offhand_basher']);
       assert.deepEqual(fs.readFileSync(request.input), original);
-      assert.deepEqual(fs.readFileSync(request.animationTemplate), original);
       fs.writeFileSync(request.output, changed);
       assert.deepEqual(
         request.trails.map(t => t.name),

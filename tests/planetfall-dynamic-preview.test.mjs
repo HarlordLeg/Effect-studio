@@ -45,6 +45,11 @@ for (const style of [0, 1])
         assert.equal(row.item.replacesModel, row.item.model);
         assert.equal(row.arcanaOverlay.key, result.overlay.key);
       }
+      const ambient = result.rows.find(r => r.item.slot === 'head').item.nativeOverrides.particles;
+      assert.deepEqual(
+        ambient.map(p => p.split('/').pop()),
+        [style ? 'earthshaker_arcana_head_ambient_v2.vpcf_c' : 'earthshaker_arcana_head_ambient.vpcf_c']
+      );
       assert.ok(fs.existsSync(result.overlay.file));
       assert.equal(
         requiresMountedArchivePreview(builder.catalog, { selections: [{ heroId: 'earthshaker', arcana: { style } }] }),

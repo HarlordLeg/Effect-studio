@@ -14,7 +14,8 @@ internal static class ResourceRelocator
         string? Name = null,
         Dictionary<string, string>? Paths = null,
         bool PreserveModelName = false,
-        Dictionary<string, string>? Attachments = null
+        Dictionary<string, string>? Attachments = null,
+        bool OwnColor = false
     );
 
     private sealed record Request(
@@ -169,7 +170,12 @@ internal static class ResourceRelocator
                     dataChanged = true;
                 }
                 if (file.Attachments is not null && resource.DataBlock is ParticleSystem bound)
+                {
                     dataChanged |= RenameAttachments(bound.Data, file.Attachments);
+                    dataChanged |= ShowInEyes(bound.Data);
+                }
+                if (file.OwnColor && resource.DataBlock is ParticleSystem tinted)
+                    dataChanged |= DropCourierColor(tinted.Data);
                 using (var stream = File.Create(file.Output))
                     Program.SerializePatchedResource(resource, bytes, stream, dataChanged, changedBlocks);
                 using var check = new Resource { FileName = file.Output };
@@ -267,6 +273,46 @@ internal static class ResourceRelocator
             foreach (var pair in value.Children.ToArray())
                 value[pair.Key] = Rewrite(pair.Value, paths, ids, ref changed);
         return value;
+    }
+
+    // The game puts a courier's color in control point 2. On a hero nobody does, and the effect turns black.
+    private static bool DropCourierColor(KVObject particle)
+    {
+        var changed = false;
+        foreach (var list in new[] { "m_Initializers", "m_Operators" })
+        {
+            if (!particle.TryGetValue(list, out var rows) || !rows.IsArray)
+                continue;
+            var kept = KVObject.Array();
+            foreach (var row in rows.Values)
+                if (
+                    row.TryGetValue("_class", out var type)
+                    && type.ToString(null) == "C_INIT_RemapCPtoVector"
+                    && row.TryGetValue("m_nCPInput", out var point)
+                    && point.ToInt32(CultureInfo.InvariantCulture) == 2
+                )
+                    changed = true;
+                else
+                    kept.Add(row);
+            particle[list] = kept;
+        }
+        return changed;
+    }
+
+    // A courier's eyes stand out of its head, and the glow hides itself while its point is covered. On a hero's
+    // face the point lies on the skin and counts as covered: the glow is drawn always, behind what is before it.
+    private static bool ShowInEyes(KVObject particle)
+    {
+        if (!particle.TryGetValue("m_Renderers", out var rows) || !rows.IsArray)
+            return false;
+        var changed = false;
+        foreach (var row in rows.Values)
+            if (row.Remove("VisibilityInputs"))
+            {
+                row.Remove("m_bIgnoreDT");
+                changed = true;
+            }
+        return changed;
     }
 
     // The points a particle's control points follow, under the names the new host has for them.

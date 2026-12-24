@@ -3,9 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { THREE, mergeWearableClips, heroMaterial, Simulation } from './helpers/viewer-test-runtime.bundle.mjs';
+import {
+  THREE,
+  mergeWearableClips,
+  heroMaterial,
+  Simulation,
+  holdRootMotion,
+  rootBones
+} from './helpers/viewer-test-runtime.bundle.mjs';
 import { nativeOverrides, resolveNativeSnapshots } from '../lib/native-overrides.mjs';
-import { prepareWearableParticles } from '../lib/wearable-particles.mjs';
+import { wearablePointPositions, prepareWearableParticles } from '../lib/wearable-particles.mjs';
 import { expandedArcanaChoices } from '../lib/expanded-arcanas.mjs';
 import { independentWearableRuntime } from '../lib/tester/runtime-wearables.mjs';
 import { previewControlPoints } from '../lib/particle-control-points.mjs';
@@ -145,10 +152,113 @@ test('item activity adds only extra bone tracks to existing hero animation', () 
   merge();
   assert.equal(hero.tracks.length, 2);
 });
+test("an item's plain clip plays under the hero variant the item picks, unless it has its own for it", () => {
+  const scene = new THREE.Scene(),
+    saw = new THREE.Bone();
+  saw.name = 'blade';
+  scene.add(saw);
+  const clip = (name, x) =>
+      new THREE.AnimationClip(name, 1, [new THREE.VectorKeyframeTrack('blade.position', [0, 1], [x, 0, 0, x, 0, 0])]),
+    empty = name => new THREE.AnimationClip(name, 1, []),
+    run = (animations, own) => {
+      const clips = new Map(['loadout', 'ti9_loadout'].map(name => [name, empty(name)]));
+      mergeWearableClips(
+        clips,
+        { scene, animations },
+        own,
+        [
+          { name: 'loadout', activity: 'ACT_DOTA_LOADOUT' },
+          { name: 'ti9_loadout', activity: 'ACT_DOTA_LOADOUT', modifiers: ['ti9'] }
+        ],
+        new Set(),
+        b => b.name,
+        b => b
+      );
+      return ['loadout', 'ti9_loadout'].map(name => clips.get(name).tracks[0]?.values[0]);
+    },
+    plain = { name: 'saw_loadout', activity: 'ACT_DOTA_LOADOUT' };
+  assert.deepEqual(run([clip('saw_loadout', 1)], [plain]), [1, 1]);
+  assert.deepEqual(
+    run([clip('saw_loadout', 1)], [plain, { name: 'x', activity: 'ACT_DOTA_LOADOUT', modifiers: ['ti9'] }]),
+    [1, undefined]
+  );
+});
+test('an item without an attack clip keeps its idle there, within the attack', () => {
+  const scene = new THREE.Scene(),
+    saw = new THREE.Bone();
+  saw.name = 'blade';
+  scene.add(saw);
+  const attack = new THREE.AnimationClip('attack', 1, []),
+    clips = new Map([['attack', attack]]),
+    idle = new THREE.AnimationClip('saw_idle', 7, [
+      new THREE.VectorKeyframeTrack('blade.position', [0, 0.5, 7], [1, 0, 0, 2, 0, 0, 3, 0, 0])
+    ]);
+  mergeWearableClips(
+    clips,
+    { scene, animations: [idle] },
+    [{ name: 'saw_idle', activity: 'ACT_DOTA_IDLE' }],
+    [{ name: 'attack', activity: 'ACT_DOTA_ATTACK' }],
+    new Set(),
+    b => b.name,
+    b => b
+  );
+  assert.equal(attack.duration, 1);
+  assert.deepEqual([...attack.tracks[0].times], [0, 0.5]);
+});
+test('clips an item tags with its own modifier alone are its plain ones', () => {
+  const scene = new THREE.Scene(),
+    ball = new THREE.Bone();
+  ball.name = 'sphere';
+  scene.add(ball);
+  const clip = (name, x) =>
+      new THREE.AnimationClip(name, 1, [new THREE.VectorKeyframeTrack('sphere.position', [0, 1], [x, 0, 0, x, 0, 0])]),
+    clips = new Map(['idle_anim', 'run_anim', 'loadout_anim'].map(n => [n, new THREE.AnimationClip(n, 1, [])]));
+  mergeWearableClips(
+    clips,
+    { scene, animations: [clip('idle', 1), clip('run', 2)] },
+    [
+      { name: 'idle', activity: 'ACT_DOTA_IDLE', modifiers: ['mace'] },
+      { name: 'run', activity: 'ACT_DOTA_RUN', modifiers: ['mace'] }
+    ],
+    [
+      { name: 'idle_anim', activity: 'ACT_DOTA_IDLE' },
+      { name: 'run_anim', activity: 'ACT_DOTA_RUN' },
+      { name: 'loadout_anim', activity: 'ACT_DOTA_LOADOUT' }
+    ],
+    new Set(),
+    b => b.name,
+    b => b
+  );
+  assert.deepEqual(
+    [...clips.values()].slice(0, 3).map(c => c.tracks[0]?.values[0]),
+    [1, 2, 1]
+  );
+});
+test('only the bone that carries the body is held in place, not a weapon hung on the root', () => {
+  const bone = (name, parent, x = 0) => {
+      const b = new THREE.Bone();
+      b.name = name;
+      b.position.x = x;
+      parent.add(b);
+      return b;
+    },
+    scene = new THREE.Scene(),
+    root = bone('root', scene),
+    pelvis = bone('pelvis', root),
+    bow = bone('bow', root);
+  bone('head', bone('spine', pelvis));
+  const track = (b, x) => new THREE.VectorKeyframeTrack(b.uuid + '.position', [0, 1], [x, 0, 0, x, 0, 0]),
+    clip = new THREE.AnimationClip('idle', 1, [track(pelvis, 7), track(bow, 5)]);
+  assert.equal(holdRootMotion(clip, rootBones(scene)), true);
+  assert.equal(clip.tracks[0].values[0], 0);
+  assert.equal(clip.tracks[1].values[0], 5);
+});
 test('explicit opacity image becomes an alpha mask; solid materials stay solid', () => {
   const t = new THREE.Texture(),
     m = heroMaterial({ opacity: 'wing-mask' }, () => t, { value: 0 }, {}),
     solid = heroMaterial({}, () => t, { value: 0 }, {});
+  assert.equal(heroMaterial({ oneSided: true }, () => t, { value: 0 }, {}).side, 0);
+  assert.equal(solid.side, 2);
   assert.equal(m.alphaMap, t);
   assert.equal(m.transparent, true);
   assert.equal(solid.transparent, false);
@@ -244,4 +354,37 @@ test('Invoker persona Dark Artistry cape keeps its native owner without matching
     independentWearableRuntime(hero, { model: 'models/items/invoker/dark_artistry/dark_artistry_cape_model.vmdl_c' }),
     null
   );
+});
+test('an arcana variant keeps its own bird colour, always as a world value', () => {
+  const dir = 'particles/econ/items/windrunner/wr_ti8_immortal_shoulder/',
+    plain = dir + 'wr_ti8_ambients.vpcf_c',
+    alt = dir + 'wr_ti8_ambients_arcana_alt.vpcf_c',
+    crimson = dir + 'wr_ti8_crimson_ambients_arcana_alt.vpcf_c',
+    native = {
+      controlPointPositions: [{ particle: plain, point: 16, position: [255, 220, 35] }],
+      particleReplacements: { [plain]: alt }
+    };
+  assert.deepEqual(wearablePointPositions(native, plain), native.controlPointPositions);
+  const inherited = wearablePointPositions(native, alt);
+  assert.equal(inherited[0].keepAuthored, true);
+  // Another effect of the item may carry a point and have no replacement (Pudge's arcana).
+  assert.deepEqual(wearablePointPositions({ controlPointPositions: native.controlPointPositions }, alt), []);
+  // Valve left the world flag out of the crimson one: its colour followed the hero's position.
+  assert.deepEqual(wearablePointPositions({}, crimson), [
+    { particle: crimson, point: 16, position: [255, 70, 50], keepAuthored: true }
+  ]);
+  const packet = {
+      root: alt,
+      definitions: {
+        [alt]: {
+          m_PreEmissionOperators: [
+            { _class: 'C_OP_SetSingleControlPointPosition', m_nCP1: 16, m_vecCP1Pos: [0, 191, 255] }
+          ]
+        }
+      }
+    },
+    out = previewControlPoints(packet, inherited).definitions[alt].m_PreEmissionOperators;
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0].m_vecCP1Pos, [0, 191, 255]);
+  assert.equal(out[0].m_bUseWorldLocation, true);
 });

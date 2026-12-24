@@ -226,6 +226,18 @@ test('verified model corrections distinguish weapon-local Mace animations, injur
   assert.equal(heroBodyReplacement(hero, item).source, 'models/items/axe/ti9_jungle_axe/axe_bare.vmdl_c');
   assert.deepEqual(correctHeroRules(item, [{ asset: 'ALL', modifier: 'ti9' }]), []);
   assert.equal(heroBodyReplacement({ ...hero, id: 'other' }, item), null);
+  const cosmic = {
+      nativeOverrides: {
+        heroModels: [
+          { asset: 'npc_dota_ringmaster_wheel', model: 'wheel.vmdl_c' },
+          { asset: 'npc_dota_hero_ringmaster', model: 'cursed_base.vmdl_c', skin: 1 }
+        ]
+      }
+    },
+    ringmaster = { id: 'ringmaster', npcName: 'npc_dota_hero_ringmaster', model: 'base.vmdl_c' };
+  assert.deepEqual(heroBodyReplacement(ringmaster, cosmic), { target: 'base.vmdl_c', source: 'cursed_base.vmdl_c' });
+  assert.equal(heroBodyReplacement({ ...ringmaster, baseModel: 'stock.vmdl_c' }, cosmic), null, 'an arcana body stays');
+  assert.equal(heroBodyReplacement({ ...ringmaster, isPersona: true }, cosmic), null);
 });
 test('Mace activity patch runs on the replaced weapon, while Unleashed packs its authored full body', async () => {
   for (const kind of ['mace', 'axe']) {

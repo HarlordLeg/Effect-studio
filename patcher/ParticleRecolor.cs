@@ -233,7 +233,14 @@ internal static class ParticleRecolor
                     if (node[key].Count == 3)
                         node[key].Add(new KVObject(255));
             }
-            if (field && node.TryGetValue("m_nCPInput", out var cp) && cp.ToInt32(CultureInfo.InvariantCulture) == 15)
+            // A colour read from any control point (15 = prismatic gem, 16 = Windranger's bird).
+            if (
+                field
+                && (
+                    cls.EndsWith("RemapCPtoVector", StringComparison.Ordinal)
+                    || node.TryGetValue("m_nCPInput", out var cp) && cp.ToInt32(CultureInfo.InvariantCulture) == 15
+                )
+            )
             {
                 node["m_vOutputMin"] = Vector(rgb);
                 node["m_vOutputMax"] = Vector(rgb);

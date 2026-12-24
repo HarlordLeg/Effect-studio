@@ -16,7 +16,9 @@ internal static class GlobalCosmetics
         string? Replacements = null
     );
 
-    internal sealed record PointPosition(string Particle, int Point, float[] Position);
+    // KeepAuthored: the effect stands in for the one the value was written for (an arcana's own
+    // variant), so a value it already carries wins; only its missing world flag is repaired.
+    internal sealed record PointPosition(string Particle, int Point, float[] Position, bool KeepAuthored = false);
 
     private sealed record ParticleFile(
         string Input,
@@ -215,11 +217,16 @@ internal static class GlobalCosmetics
         var ops = data.TryGetValue("m_PreEmissionOperators", out var old) ? old.Values.ToList() : new List<KVObject>();
         foreach (var p in overrides.Reverse())
         {
-            ops.RemoveAll(o =>
+            bool Sets(KVObject o) =>
                 o.TryGetValue("_class", out var c)
                 && c.ToString(null) == "C_OP_SetSingleControlPointPosition"
-                && (!o.TryGetValue("m_nCP1", out var cp) ? 0 : cp.ToInt32(null)) == p.Point
-            );
+                && (!o.TryGetValue("m_nCP1", out var cp) ? 0 : cp.ToInt32(null)) == p.Point;
+            if (p.KeepAuthored && ops.FirstOrDefault(Sets) is { } authored)
+            {
+                authored["m_bUseWorldLocation"] = new KVObject(true);
+                continue;
+            }
+            ops.RemoveAll(Sets);
             var row = KVObject.Collection();
             row["_class"] = new KVObject("C_OP_SetSingleControlPointPosition");
             row["m_nCP1"] = new KVObject(p.Point);

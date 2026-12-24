@@ -35,6 +35,7 @@ internal static class ModelMerge
         string? HostModel = null,
         bool TesterImporterRoots = false,
         string[]? HideHostMeshes = null,
+        string[]? WornSlots = null,
         Dictionary<string, string>? HostAttachmentAliases = null
     );
 
@@ -107,6 +108,38 @@ internal static class ModelMerge
             if (index < 0 || index >= masks.Length)
                 throw new InvalidDataException("Host mesh index is out of range: " + name);
             masks[index] = new KVObject(0UL);
+        }
+        model["m_refMeshGroupMasks"] = Array(masks);
+    }
+
+    // A hero body carries "<slot>_@0" for its own part and "<slot>_@1" for a
+    // worn one. A mod does not equip the item, so the game keeps choosing @0
+    // and draws the stock part. Settle that choice in the model itself.
+    internal static void WearSlots(KVObject model, string[] slots)
+    {
+        var groups = Values(model, "m_meshGroups").Select(Text).ToArray();
+        var masks = Values(model, "m_refMeshGroupMasks");
+        foreach (var slot in slots)
+        {
+            ulong all = 0;
+            ulong worn = 0;
+            for (var i = 0; i < Math.Min(groups.Length, 64); i++)
+            {
+                if (!groups[i].StartsWith(slot + "_@", StringComparison.Ordinal))
+                    continue;
+                all |= 1UL << i;
+                if (groups[i].StartsWith(slot + "_@1_#&", StringComparison.Ordinal))
+                    worn |= 1UL << i;
+            }
+            if (worn == 0)
+                continue;
+            for (var i = 0; i < masks.Length; i++)
+            {
+                var mask = Mask(masks[i]);
+                // A mesh outside the slot's groups is not part of the choice.
+                if ((mask & all) != 0 && (mask & ~all) == 0)
+                    masks[i] = new KVObject((mask & worn) != 0 ? ulong.MaxValue : 0UL);
+            }
         }
         model["m_refMeshGroupMasks"] = Array(masks);
     }
@@ -886,6 +919,8 @@ internal static class ModelMerge
             throw new InvalidDataException("Merge host has no embedded meshes");
         if (request.HideHostMeshes is { Length: > 0 } hidden)
             HideHostMeshes(root, meshRows, hidden);
+        if (request.WornSlots is { Length: > 0 } worn)
+            WearSlots(root, worn);
         var chunks = host
             .Blocks.Select(b => new Chunk(b.Type, original.AsSpan((int)b.Offset, (int)b.Size).ToArray()))
             .ToList();
@@ -1169,7 +1204,9 @@ internal static class ModelMerge
                 EnsureArray(root, "m_refMeshes", newIndex + 1, () => new KVObject("") { Flag = KVFlag.Resource });
                 EnsureArray(root, "m_refMeshGroupMasks", newIndex + 1, () => new KVObject(ulong.MaxValue));
                 var groupMasks = Values(root, "m_refMeshGroupMasks");
-                groupMasks[newIndex] = new KVObject(mergedMask);
+                // The game resets a hero to the mesh groups it knows; geometry
+                // that depended on ours alone vanished in the middle of a match.
+                groupMasks[newIndex] = new KVObject(ulong.MaxValue);
                 root["m_refMeshGroupMasks"] = Array(groupMasks);
                 var lod = Values(source, "m_refLODGroupMasks");
                 var mask = oldIndex < lod.Length ? lod[oldIndex] : new KVObject(ulong.MaxValue);

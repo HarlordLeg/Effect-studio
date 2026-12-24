@@ -1,4 +1,5 @@
 using ValveKeyValue;
+using ValveResourceFormat;
 
 internal static class HeroActivitiesTests
 {
@@ -31,6 +32,20 @@ internal static class HeroActivitiesTests
 
     static string[] Names(KVObject row) =>
         row["m_activityArray"].Values.Select(v => v["m_name"].ToString(null)).ToArray();
+
+    // The game refuses animation blobs packed into one Zstd frame with their
+    // metadata, although the managed reader accepts them. Raw blocks load.
+    private static void CheckGameLayout(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        using var resource = new Resource { FileName = path };
+        resource.Read(path);
+        foreach (var block in resource.Blocks.Where(b => b.Type.ToString() is "ANIM" or "ASEQ"))
+        {
+            Check(BitConverter.ToUInt32(bytes, (int)block.Offset + 20) == 0);
+            Check(BitConverter.ToUInt16(bytes, (int)block.Offset + 44) > 0);
+        }
+    }
 
     static void Check(bool condition)
     {
@@ -334,49 +349,6 @@ internal static class HeroActivitiesTests
                     && Names(custom).SequenceEqual(new[] { "ACT_DOTA_ATTACK" })
             );
         }
-        var skeleton = KVObject.Collection();
-        skeleton["m_boneName"] = Array(new KVObject("root"));
-        skeleton["m_nParent"] = Array(new KVObject(-1));
-        foreach (var key in new[] { "m_bonePosParent", "m_boneRotParent", "m_boneScaleParent" })
-            skeleton[key] = Array(new KVObject(1d));
-        HeroActivities.ValidateSkeleton(skeleton, skeleton);
-        var mismatched = KVObject.Collection();
-        mismatched["m_boneName"] = Array(new KVObject("wrong"));
-        mismatched["m_nParent"] = Array(new KVObject(-1));
-        var rejected = false;
-        try
-        {
-            HeroActivities.ValidateSkeleton(skeleton, mismatched);
-        }
-        catch (InvalidDataException)
-        {
-            rejected = true;
-        }
-        Check(rejected);
-        // Appended cosmetic bones preserve hero track indices; reordered roots and changed bind poses do not.
-        {
-            var extended = KVObject.Collection();
-            extended["m_boneName"] = Array(new KVObject("root"), new KVObject("cosmetic"));
-            extended["m_nParent"] = Array(new KVObject(-1), new KVObject(0));
-            foreach (var key in new[] { "m_bonePosParent", "m_boneRotParent", "m_boneScaleParent" })
-                extended[key] = Array(new KVObject(1d), new KVObject(2d));
-            HeroActivities.ValidateSkeleton(extended, skeleton);
-            extended["m_bonePosParent"] = Array(new KVObject(10d), new KVObject(2d));
-            try
-            {
-                HeroActivities.ValidateSkeleton(extended, skeleton);
-                throw new Exception("Changed hero bind pose accepted");
-            }
-            catch (InvalidDataException) { }
-            extended["m_bonePosParent"] = Array(new KVObject(1d), new KVObject(2d));
-            extended["m_boneName"] = Array(new KVObject("cosmetic"), new KVObject("root"));
-            try
-            {
-                HeroActivities.ValidateSkeleton(extended, skeleton);
-                throw new Exception("Changed hero indices accepted");
-            }
-            catch (InvalidDataException) { }
-        }
         // Optional real Pudge arcana regression: its large v5 ANIM overflows VRF
         // when unnecessarily reserialized although the arcana rule changes nothing.
         if (args.Length == 2 && args[0] == "--pudge")
@@ -576,7 +548,7 @@ internal static class HeroActivitiesTests
             args = System.Array.Empty<string>();
         }
         // Optional integration against the user's original compiled Anti-Mage model.
-        if (args.Length == 2)
+        if (args.Length == 2 && args[0] == "--antimage")
             foreach (
                 var modifiers in new[]
                 {
@@ -595,14 +567,14 @@ internal static class HeroActivitiesTests
                         System.Text.Json.JsonSerializer.Serialize(
                             new
                             {
-                                input = Path.GetFullPath(args[0]),
+                                input = Path.GetFullPath(args[1]),
                                 output,
                                 modifiers,
-                                animationTemplate = Path.GetFullPath(args[1]),
                             }
                         )
                     );
                     HeroActivities.Run(temp);
+                    CheckGameLayout(output);
                 }
                 finally
                 {
@@ -629,6 +601,7 @@ internal static class HeroActivitiesTests
                     )
                 );
                 HeroActivities.Run(manifest);
+                CheckGameLayout(output);
                 File.WriteAllText(
                     manifest,
                     System.Text.Json.JsonSerializer.Serialize(
