@@ -13,7 +13,8 @@ internal static class ResourceRelocator
         int[]? Color = null,
         string? Name = null,
         Dictionary<string, string>? Paths = null,
-        bool PreserveModelName = false
+        bool PreserveModelName = false,
+        Dictionary<string, string>? Attachments = null
     );
 
     private sealed record Request(
@@ -167,6 +168,8 @@ internal static class ResourceRelocator
                     ParticleRecolor.Apply(particle.Data, file.Color, sources);
                     dataChanged = true;
                 }
+                if (file.Attachments is not null && resource.DataBlock is ParticleSystem bound)
+                    dataChanged |= RenameAttachments(bound.Data, file.Attachments);
                 using (var stream = File.Create(file.Output))
                     Program.SerializePatchedResource(resource, bytes, stream, dataChanged, changedBlocks);
                 using var check = new Resource { FileName = file.Output };
@@ -264,6 +267,27 @@ internal static class ResourceRelocator
             foreach (var pair in value.Children.ToArray())
                 value[pair.Key] = Rewrite(pair.Value, paths, ids, ref changed);
         return value;
+    }
+
+    // The points a particle's control points follow, under the names the new host has for them.
+    private static bool RenameAttachments(KVObject particle, Dictionary<string, string> names)
+    {
+        var changed = false;
+        if (!particle.TryGetValue("m_controlPointConfigurations", out var configurations) || !configurations.IsArray)
+            return false;
+        foreach (var configuration in configurations.Values)
+            if (configuration.TryGetValue("m_drivers", out var drivers) && drivers.IsArray)
+                foreach (var driver in drivers.Values)
+                    if (
+                        driver.TryGetValue("m_attachmentName", out var name)
+                        && names.TryGetValue(name.ToString(CultureInfo.InvariantCulture), out var target)
+                        && target != name.ToString(CultureInfo.InvariantCulture)
+                    )
+                    {
+                        driver["m_attachmentName"] = new KVObject(target);
+                        changed = true;
+                    }
+        return changed;
     }
 
     private static string? Map(string value, Dictionary<string, string> paths)

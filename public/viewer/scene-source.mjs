@@ -1,3 +1,5 @@
+import { dropsEyes, eyePoints, isCourierEyes, takesEyes } from '../particles/courier-eyes.mjs';
+import { EYE_LEFT, EYE_RIGHT, measuredEyes } from '../particles/hero-eyes.mjs';
 import { enableDarkBlend, forceParticleColor } from '../particles/recolor.mjs';
 import { calibratePreviewMaterial } from './material-calibration.mjs';
 import { normalizeSnapshot } from './snapshot-data.mjs';
@@ -493,6 +495,27 @@ export function effectSource(scene, entries, { glow = null } = {}) {
     }
     const owner = entry.scope === 'hero' ? 'hero' : (scene.owners.get(entry.itemId) ?? 'hero'),
       id = 'effect-' + index;
+    if (entry.scope === 'hero' && takesEyes(packet.root)) {
+      const own = (scene.manifest.attachments.hero ??= {}),
+        placed = measuredEyes(scene.manifest.id);
+      let points = eyePoints(Object.keys(own));
+      if (!points && placed) {
+        for (const { name, bone, position } of placed)
+          own[name] = normalizeAttachment({ bones: [bone], offsets: [position] });
+        points = { attach_eye_l: EYE_LEFT, attach_eye_r: EYE_RIGHT };
+      }
+      if (!points) {
+        warnings.push((entry.effectId ?? id) + ': у героя нет глаз');
+        continue;
+      }
+      for (const config of systems[root].m_controlPointConfigurations ?? [])
+        for (const driver of config.m_drivers ?? [])
+          driver.m_attachmentName = points[driver.m_attachmentName] ?? driver.m_attachmentName;
+    }
+    if (entry.scope === 'hero' && dropsEyes(packet.root) && systems[root].m_Children)
+      systems[root].m_Children = systems[root].m_Children.filter(
+        child => !isCourierEyes(systemKey(String(child.m_ChildRef).replace(prefix, '')) + '.vpcf')
+      );
     for (const config of systems[root].m_controlPointConfigurations ?? [])
       for (const driver of config.m_drivers ?? []) {
         const name = driver.m_attachmentName;

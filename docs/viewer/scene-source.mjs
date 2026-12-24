@@ -1,3 +1,5 @@
+import { dropsEyes, eyePoints, isCourierEyes, takesEyes } from '../particles/courier-eyes.mjs';
+import { EYE_LEFT, EYE_RIGHT, measuredEyes } from '../particles/hero-eyes.mjs';
 import { enableDarkBlend, forceParticleColor } from '../particles/recolor.mjs';
 import { calibratePreviewMaterial } from './material-calibration.mjs';
 import { normalizeSnapshot } from './snapshot-data.mjs';
@@ -206,6 +208,11 @@ export class SceneSource {
       // The export may already hold the cutout in the base colour's alpha while the native flags are unset.
       if (!descriptor.alphaTest && m.alphaMode === 'MASK') descriptor.alphaTest = m.alphaCutoff ?? 0.5;
       if (m.alphaMode === 'BLEND') descriptor.translucent = true;
+      // Models drawn by particles carry no descriptor, only the game's own flags. Without them a wind
+      // swirl that should add light is drawn as a solid white sheet.
+      const flags = native?.descriptor ? null : m.extras?.vmat?.IntParams;
+      if (flags?.F_ADDITIVE_BLEND) descriptor.additive = true;
+      if (flags?.F_TRANSLUCENT) descriptor.translucent = true;
       if (descriptor.opacity && !descriptor.translucent && !descriptor.additive && !descriptor.alphaTest)
         descriptor.alphaTest = 0.5;
       if (materialStem(original) === 'arc_warden_base_additive') {
@@ -488,6 +495,27 @@ export function effectSource(scene, entries, { glow = null } = {}) {
     }
     const owner = entry.scope === 'hero' ? 'hero' : (scene.owners.get(entry.itemId) ?? 'hero'),
       id = 'effect-' + index;
+    if (entry.scope === 'hero' && takesEyes(packet.root)) {
+      const own = (scene.manifest.attachments.hero ??= {}),
+        placed = measuredEyes(scene.manifest.id);
+      let points = eyePoints(Object.keys(own));
+      if (!points && placed) {
+        for (const { name, bone, position } of placed)
+          own[name] = normalizeAttachment({ bones: [bone], offsets: [position] });
+        points = { attach_eye_l: EYE_LEFT, attach_eye_r: EYE_RIGHT };
+      }
+      if (!points) {
+        warnings.push((entry.effectId ?? id) + ': у героя нет глаз');
+        continue;
+      }
+      for (const config of systems[root].m_controlPointConfigurations ?? [])
+        for (const driver of config.m_drivers ?? [])
+          driver.m_attachmentName = points[driver.m_attachmentName] ?? driver.m_attachmentName;
+    }
+    if (entry.scope === 'hero' && dropsEyes(packet.root) && systems[root].m_Children)
+      systems[root].m_Children = systems[root].m_Children.filter(
+        child => !isCourierEyes(systemKey(String(child.m_ChildRef).replace(prefix, '')) + '.vpcf')
+      );
     for (const config of systems[root].m_controlPointConfigurations ?? [])
       for (const driver of config.m_drivers ?? []) {
         const name = driver.m_attachmentName;
@@ -523,6 +551,12 @@ export function effectSource(scene, entries, { glow = null } = {}) {
   return { systems, sourcePaths, textures, snapshots, effects, fxModels, materials, bindings, warnings };
 }
 
+// An effect that looks through everything the hero wears names its points itself.
+const sameAttachment = (a, b) =>
+  a.m_entityName === 'self_with_wearables' ||
+  (String(a.m_attachmentName ?? '').toLowerCase() === b.m_attachmentName.toLowerCase() &&
+    (a.m_entityName ?? 'self') === b.m_entityName);
+
 export function applyParticleBinding(def, binding) {
   if (!binding || (!binding.attach_type && !binding.control_points)) return;
   const points = Object.entries(binding.control_points ?? {}),
@@ -542,16 +576,19 @@ export function applyParticleBinding(def, binding) {
   for (const [i, row] of points) add(i, row);
   const configs = (def.m_controlPointConfigurations ??= []),
     preview = configs.find(c => c.m_name === 'preview');
-  // Native definitions own the complete CP setup. Economy rows frequently
-  // describe CP0 only; keep authored attachments, entities and constant offsets.
+  // items_game says where the game attaches an item's effect; what a row leaves out (many describe CP 0
+  // only) stays as the effect authored it, its constant offsets too.
   const authored = preview ?? configs[0],
     merged = [...(authored?.m_drivers ?? [])],
-    occupied = new Set(merged.map(d => Number(d.m_iControlPoint ?? 0)));
-  for (const driver of drivers)
-    if (!occupied.has(driver.m_iControlPoint)) {
-      occupied.add(driver.m_iControlPoint);
-      merged.push(driver);
-    }
+    named = new Set(points.map(([i, row]) => Number(row.control_point_index ?? i)));
+  for (const driver of drivers) {
+    const cp = driver.m_iControlPoint,
+      at = merged.findIndex(d => Number(d.m_iControlPoint ?? 0) === cp),
+      old = merged[at];
+    if (!old) merged.push(driver);
+    // An unnamed point (CP 0 taken from the row's own attach type) only fills a gap.
+    else if (named.has(cp) && driver.m_attachmentName && !sameAttachment(old, driver)) merged[at] = driver;
+  }
   if (preview) preview.m_drivers = merged;
   else configs.unshift({ m_name: 'preview', m_drivers: merged });
 }

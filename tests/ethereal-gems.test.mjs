@@ -61,6 +61,9 @@ test('whole-hero plans deduplicate gems selected on several items and include th
   assert.deepEqual(p.hosts, [hero.model, hero.defaultSlotModels.mount]);
   assert.deepEqual(p.particles, ['harlord/particles/aura.vpcf']);
   assert.deepEqual(heroEffectPlans([{ hero, item: { slot: 'head' }, effects: [{ ...fx, scope: 'item' }] }]), []);
+  const eyes = { points: { attach_eye_l: 'attach_eyes', attach_eye_r: 'attach_eyes' }, donor: null },
+    [glow] = heroEffectPlans([{ hero, item: { slot: 'head' }, effects: [{ ...fx, eyes }] }]);
+  assert.deepEqual([glow.particles, [...glow.eyes]], [[], [['harlord/particles/aura.vpcf', eyes]]]);
 });
 test('hero particle surface includes rider, clothing and mount, excludes hidden meshes and pedestal, and updates with gear', () => {
   const mesh = () => ({ visible: true, geometry: { attributes: { position: {} } } }),

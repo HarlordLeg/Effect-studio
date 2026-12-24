@@ -11,15 +11,68 @@ internal static class TerrorbladeBindings
 {
     private sealed record AttachmentSource(string Input, string[] Names);
 
+    // A new point on a bone of the model, in that bone's space.
+    private sealed record Point(string Name, string Bone, double[] Position);
+
     private sealed record Entry(
         string Input,
         string Output,
         string[]? Particles = null,
         AttachmentSource[]? Attachments = null,
+        Point[]? Points = null,
         bool SelfBindings = false
     );
 
     private sealed record Request(Entry[] Files);
+
+    private static KVObject Row(params double[] values) => KVObject.Array(values.Select(v => new KVObject(v)));
+
+    private static void AddPoints(Resource resource, HashSet<string> bones, Point[] points, HashSet<object> changed)
+    {
+        var meshes = resource.Blocks.OfType<KeyValuesOrNTRO>().Where(b => b.Type.ToString() == "MDAT").ToArray();
+        if (meshes.Length == 0)
+            throw new InvalidDataException("Model has no mesh of its own to add points to");
+        foreach (var point in points)
+        {
+            if (!bones.Contains(point.Bone))
+                throw new InvalidDataException("Attachment bone missing: " + point.Bone);
+            if (point.Position.Length != 3)
+                throw new InvalidDataException("Attachment position needs three numbers: " + point.Name);
+        }
+        var names = points.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var block in meshes)
+        {
+            var array = KVObject.Array();
+            if (block.Data.TryGetValue("m_attachments", out var existing))
+                foreach (var entry in existing.Values)
+                    if (!names.Contains(entry["key"].ToString(CultureInfo.InvariantCulture)))
+                        array.Add(entry);
+            foreach (var point in points)
+            {
+                var value = KVObject.Collection();
+                value["m_name"] = new KVObject(point.Name);
+                value["m_influenceNames"] = KVObject.Array(
+                    new[] { new KVObject(point.Bone), new KVObject(""), new KVObject("") }
+                );
+                value["m_vInfluenceRotations"] = KVObject.Array(
+                    new[] { Row(0, 0, 0, 1), Row(0, 0, 0, 1), Row(0, 0, 0, 1) }
+                );
+                value["m_vInfluenceOffsets"] = KVObject.Array(new[] { Row(point.Position), Row(0, 0, 0), Row(0, 0, 0) });
+                value["m_influenceWeights"] = Row(1, 0, 0);
+                value["m_bInfluenceRootTransform"] = KVObject.Array(
+                    new[] { new KVObject(false), new KVObject(false), new KVObject(false) }
+                );
+                value["m_nInfluences"] = new KVObject(1);
+                value["m_bIgnoreRotation"] = new KVObject(false);
+                var entry = KVObject.Collection();
+                entry["key"] = new KVObject(point.Name);
+                entry["value"] = value;
+                array.Add(entry);
+            }
+            block.Data["m_attachments"] = array;
+            changed.Add(block);
+        }
+    }
 
     public static void Run(string manifest)
     {
@@ -39,6 +92,8 @@ internal static class TerrorbladeBindings
                     .Data["m_modelSkeleton"]["m_boneName"]
                     .Values.Select(v => v.ToString(CultureInfo.InvariantCulture))
                     .ToHashSet(StringComparer.Ordinal);
+                if (file.Points?.Length > 0)
+                    AddPoints(resource, bones, file.Points, changed);
                 foreach (var source in file.Attachments ?? [])
                 {
                     using var donor = new Resource { FileName = source.Input };
