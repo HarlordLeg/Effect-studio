@@ -517,6 +517,10 @@ html[data-shell] input[type='search'],
 html[data-shell] .saved-fold > summary {
   border-radius: 10px;
 }
+/* The soft button fill above must not hide which mode is open: its label is dark. */
+html[data-shell] .studio-modes > a[aria-pressed='true'] {
+  background: var(--select);
+}
 html[data-shell] .secondary {
   border-color: transparent;
   background: #ffffff0f;
