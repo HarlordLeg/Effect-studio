@@ -7,6 +7,7 @@ import {
   terrorbladeArcanaChoice,
   hasTerrorbladeArcana,
   arcanaStyles,
+  applyTerrorbladeActivities,
   prepareTerrorbladeArcana,
   mergeArcanaFiles,
   terrorbladeHeadFiles,
@@ -135,11 +136,6 @@ test('arcana RGB cache persists across requests, isolates owned mode and coalesc
     await prepareTerrorbladeArcana(builder, c);
     assert.equal(calls, 1);
     assert.ok(new Vpk(a.file).read('materials/test.vmat_c'));
-    const footstep = 'particles/units/heroes/hero_terrorblade/terrorblade_feet_effects.vpcf_c';
-    assert.deepEqual(
-      new Vpk(a.file).read(footstep),
-      fs.readFileSync(new URL('../samples/terrorblade-arcana-regression/null.vpcf_c', import.meta.url))
-    );
     const changed = { ...c, arcana: { ...c.arcana, color: [1, 2, 3] } };
     assert.notEqual((await prepareTerrorbladeArcana(builder, changed)).file, a.file);
     assert.equal(calls, 2);
@@ -561,6 +557,53 @@ test('selected workshop particles and snapshots take precedence over older arcan
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+test('an item glow under a scoped name is recolored with everything it draws', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'des-tb-scoped-'));
+  try {
+    const scoped = 'harlord/particles/wearables/0123456789abcdef01234567.vpcf_c',
+      bytes = Buffer.alloc(20);
+    bytes.writeUInt32LE(20);
+    fs.mkdirSync(path.join(root, 'data', 'arcana-templates'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'data', 'arcana-templates', 'terrorblade-arcana-base.vpk'),
+      packVpk(new Map([['particles/units/heroes/hero_terrorblade/other.vpcf_c', bytes]]))
+    );
+    const game = path.join(root, 'game.vpk');
+    fs.writeFileSync(game, packVpk(new Map([['particles/unrelated.vpcf_c', bytes]])));
+    fs.writeFileSync(path.join(root, 'patcher'), 'native');
+    const black = Buffer.from('black'),
+      builder = {
+        root,
+        config: { patcher: 'patcher' },
+        store: new AssetStore([game]),
+        run: async (exe, args) => {
+          if (args[0] === '--capabilities') return '{"terrorbladeArcanaV4":true}';
+          for (const f of JSON.parse(fs.readFileSync(args[1])).files) fs.writeFileSync(f.output, black);
+        }
+      },
+      selections = [
+        {
+          hero,
+          item: {
+            slot: 'back',
+            model: 'models/items/test.vmdl_c',
+            nativeOverrides: { entries: [], particles: [scoped] }
+          }
+        }
+      ],
+      packed = new Map([[scoped, bytes]]);
+    const result = await prepareTerrorbladeArcana(
+      builder,
+      { arcana: { mode: 'base', color: [0, 0, 0] } },
+      selections,
+      packed
+    );
+    mergeArcanaFiles(packed, result, selections);
+    assert.deepEqual(packed.get(scoped), black);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 test('TB bindings move eye, chest and TI8 wings to the hero while retaining exact donor attachment sources', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'des-tb-bindings-'));
   try {
@@ -671,4 +714,31 @@ test('arcana overlay keeps the selected Metamorphosis model at the transformatio
   assert.equal(packed.get(hero.model).toString(), 'ordinary body');
   mergeArcanaFiles(packed, { files: new Map([[target, template]]) }, []);
   assert.equal(packed.get(target), template);
+});
+test('the base mode asks for the arcana attacks by the modifier items_game gives them, after the rules of worn items', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'des-tb-activities-')),
+    model = 'models/heroes/terrorblade/terrorblade.vmdl_c',
+    packed = new Map([[model, Buffer.from('arcana body')]]);
+  let request;
+  const builder = {
+      root: directory,
+      run: async (exe, args) => {
+        assert.equal(args[0], '--activity-rules');
+        request = JSON.parse(fs.readFileSync(args[1]));
+        fs.writeFileSync(request.output, 'attacks usable');
+      }
+    },
+    plan = { rules: [{ asset: 'ACT_DOTA_ATTACK', modifier: 'item' }], knownModifiers: ['item'] };
+  try {
+    await applyTerrorbladeActivities(builder, packed, { arcana: { mode: 'owned' } }, plan, directory, 'patcher');
+    assert.equal(packed.get(model).toString(), 'arcana body');
+    await applyTerrorbladeActivities(builder, packed, { arcana: { mode: 'base' } }, plan, directory, 'patcher');
+    assert.equal(packed.get(model).toString(), 'attacks usable');
+    assert.deepEqual(request.rules[0], { asset: 'ALL', modifier: 'abysm' });
+    assert.equal(request.rules[1].priority, 1);
+    assert.deepEqual(request.knownModifiers, ['abysm', 'item']);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });

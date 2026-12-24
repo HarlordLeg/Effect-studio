@@ -586,7 +586,13 @@ internal static class TerrorbladeArcana
                         request.Color,
                         file.SourceColor ?? (file.InferSourceColor ? ParticleSourceColor(particle.Data) : null)
                     );
-                    ParticleRecolor.EnableDarkBlend(particle.Data, request.Color);
+                    var footprint = file.Name?.Contains("/terrorblade_feet_effects", StringComparison.Ordinal) == true;
+                    // The embers of a footprint have no color of their own and show the orange of their texture.
+                    if (footprint && !particle.Data.ContainsKey("m_ConstantColor"))
+                        particle.Data["m_ConstantColor"] = KVObject.Array(
+                            request.Color.Append(255).Select(c => new KVObject(c))
+                        );
+                    ParticleRecolor.EnableDarkBlend(particle.Data, request.Color, small: footprint);
                 }
                 using var output = File.Create(file.Output);
                 Program.SerializePatchedResource(resource, bytes, output, true, preserveMetadata: true);

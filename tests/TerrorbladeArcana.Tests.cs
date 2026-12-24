@@ -333,6 +333,7 @@ internal static class TerrorbladeArcanaTests
             renderers.Add(sprite);
             var textures = ValveKeyValue.KVObject.Array();
             var spriteTexture = ValveKeyValue.KVObject.Collection();
+            spriteTexture["m_hTexture"] = new ValveKeyValue.KVObject("materials/particle/blueflare1.vtex");
             textures.Add(spriteTexture);
             sprite["m_vecTexturesInput"] = textures;
             ParticleRecolor.EnableDarkBlend(dark, [255, 60, 40]);
@@ -348,7 +349,7 @@ internal static class TerrorbladeArcanaTests
                 "Dark sprite needs RGB coverage"
             );
             Check(
-                sprite["m_flAlphaScale"].ToDouble(CultureInfo.InvariantCulture) == 2.5 && renderers.Count == 2,
+                sprite["m_flAlphaScale"].ToDouble(CultureInfo.InvariantCulture) == 2.5 && renderers.Count == 3,
                 "Dark sprite is not dense enough to read"
             );
             Console.WriteLine(
