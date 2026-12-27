@@ -53,7 +53,7 @@ for (const id of ['primal_beast', 'arc_warden'])
       run: async (_, args) => {
         if (args[0] === '--capabilities')
           return JSON.stringify({
-            testerWearableHostV2: true,
+            testerWearableHostV2: true, wearableSnapshotBonesV1: true,
             testerRuntimeBindingsV3: true,
             testerImporterRootProfilesV4: true,
             immortalRuntimeFixesV1: true,
@@ -92,7 +92,7 @@ test('independent heads fail before mutation with an old native patcher', async 
         root: 'unused',
         run: async () =>
           JSON.stringify({
-            testerWearableHostV2: true,
+            testerWearableHostV2: true, wearableSnapshotBonesV1: true,
             testerRuntimeBindingsV3: true,
             testerImporterRootProfilesV4: true,
             immortalRuntimeFixesV1: true
@@ -163,7 +163,7 @@ test('Demon Eater and Arms of Desolation merge while keeping visible copies in t
     root: 'unused',
     config: { testerBuildV1: true },
     run: async () =>
-      JSON.stringify({ testerWearableHostV2: true, testerImporterRootProfilesV4: true, immortalRuntimeFixesV1: true })
+      JSON.stringify({ testerWearableHostV2: true, wearableSnapshotBonesV1: true, testerImporterRootProfilesV4: true, immortalRuntimeFixesV1: true })
   };
   const before = new Map(files);
   await assert.rejects(

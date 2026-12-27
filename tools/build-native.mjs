@@ -89,6 +89,8 @@ try {
         !caps.wearableBindingsV1 ||
         !caps.globalCosmeticsV1 ||
         !caps.announcerSemanticV2 ||
+        !caps.announcerRulesV1 ||
+        !caps.wearableSnapshotBonesV1 ||
         !caps.personaScaleV1 ||
         !caps.minimapIconsV2 ||
         !caps.minimapIconsV1 ||

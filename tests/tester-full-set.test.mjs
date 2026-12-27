@@ -73,7 +73,7 @@ async function execute(mode) {
         return JSON.stringify({
           immortalRuntimeFixesV1: true,
           testerWearableHostV1: true,
-          testerWearableHostV2: true,
+          testerWearableHostV2: true, wearableSnapshotBonesV1: true,
           testerRuntimeBindingsV3: true,
           testerImporterRootProfilesV4: mode !== 'old'
         });
@@ -162,7 +162,7 @@ test('Beastmaster snapshot carriers are processed without requiring a wearable r
       if (args[0] === '--capabilities')
         return JSON.stringify({
           immortalRuntimeFixesV1: true,
-          testerWearableHostV2: true,
+          testerWearableHostV2: true, wearableSnapshotBonesV1: true,
           testerRuntimeBindingsV3: true,
           testerImporterRootProfilesV4: true
         });
@@ -245,7 +245,7 @@ test('a hero-launched root referenced only by a donor is processed with its reso
     run: async (_, args) => {
       if (args[0] === '--capabilities')
         return JSON.stringify({
-          testerWearableHostV2: true,
+          testerWearableHostV2: true, wearableSnapshotBonesV1: true,
           testerImporterRootProfilesV4: true,
           immortalRuntimeFixesV1: true
         });

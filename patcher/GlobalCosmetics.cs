@@ -32,7 +32,14 @@ internal static class GlobalCosmetics
         PointPosition[]? Positions = null
     );
 
-    private sealed record SoundFile(string Input, string Source, string Output, string Kind);
+    private sealed record SoundFile(
+        string Input,
+        string Source,
+        string Output,
+        string Kind,
+        string? Rules = null,
+        string? SourceRules = null
+    );
 
     private sealed record Request(
         ModelFile[]? Models = null,
@@ -260,7 +267,73 @@ internal static class GlobalCosmetics
         }
     }
 
-    internal static int MapSounds(KVObject target, KVObject source)
+    // Response group names spell out the game event, e.g.
+    // announcer_dlc_x_killing_spree_CustomIsKillMessageIsFourSpreeIsPlayerTeam_Dire.
+    // Which voice pack is worn is not part of the event; a random chance or an
+    // unnamed extra condition ('%') makes the group a rare variation of it.
+    internal static (string Concept, bool Rare) ResponseConcept(string group)
+    {
+        var start = Regex.Match(group, @"_(?=Custom|HeroDeath|Followup)");
+        var text = start.Success ? group[(start.Index + 1)..] : group;
+        var rare = text.Contains('%');
+        text = Regex.Replace(text, @"Chance_\d+%|%", "");
+        var parts = Regex
+            .Split(text, @"(?=Is[A-Z0-9])")
+            .Where(p => p.Length > 0 && !Regex.IsMatch(p, @"^IsAnnouncer\w*Voice_"))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
+        return (string.Join("|", parts), rare);
+    }
+
+    // The game's own response rules say which line answers which event. Packs
+    // name their files freely (quintkill, capn_killing_plundered, spree_07), so
+    // these rules are the authority and file names are only the fallback.
+    internal static Dictionary<string, KVObject> RuleMatches(
+        KVObject target,
+        KVObject source,
+        KVObject rules,
+        KVObject sourceRules
+    )
+    {
+        static IEnumerable<(string Concept, bool Rare, string[] Lines)> Groups(KVObject root, KVObject bank)
+        {
+            var keys = bank.Keys.ToDictionary(k => k, StringComparer.OrdinalIgnoreCase);
+            if (!root.TryGetValue("m_ResponseGroups", out var groups))
+                yield break;
+            foreach (var group in groups.Values)
+            {
+                if (!group.TryGetValue("m_responses", out var responses) || !responses.IsArray)
+                    continue;
+                var lines = responses
+                    .Values.Where(x => x.ContainsKey("m_value"))
+                    .Select(x => keys.GetValueOrDefault(x["m_value"].ToString(null) ?? ""))
+                    .OfType<string>()
+                    .Where(k => bank[k].IsCollection && bank[k].Keys.Any(f => f.StartsWith("vsnd_files")))
+                    .ToArray();
+                if (lines.Length == 0)
+                    continue;
+                var (concept, rare) = ResponseConcept(group["m_name"].ToString(null) ?? "");
+                yield return (concept, rare, lines);
+            }
+        }
+        var lines = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var group in Groups(sourceRules, source).OrderBy(g => g.Rare))
+            lines.TryAdd(group.Concept, group.Lines);
+        var result = new Dictionary<string, KVObject>(StringComparer.Ordinal);
+        foreach (var group in Groups(rules, target).Where(g => !g.Rare))
+            if (lines.TryGetValue(group.Concept, out var match))
+                for (var i = 0; i < group.Lines.Length; i++)
+                    result.TryAdd(group.Lines[i], source[match[i % match.Length]]);
+        return result;
+    }
+
+    internal static int MapSounds(KVObject target, KVObject source) => MapSoundEvents(target, source, null).Count;
+
+    internal static HashSet<string> MapSoundEvents(
+        KVObject target,
+        KVObject source,
+        Dictionary<string, KVObject>? ruled
+    )
     {
         var exact = new Dictionary<string, List<KVObject>>(StringComparer.OrdinalIgnoreCase);
         var groups = new Dictionary<string, List<KVObject>>(StringComparer.OrdinalIgnoreCase);
@@ -284,7 +357,7 @@ internal static class GlobalCosmetics
                 Add(groups, Group(name), value);
             }
         }
-        var count = 0;
+        var mapped = new HashSet<string>(StringComparer.Ordinal);
         foreach (var key in target.Keys.ToArray())
         {
             if (!target[key].IsCollection)
@@ -304,13 +377,14 @@ internal static class GlobalCosmetics
             // GLaDOS calls her introductory lines 'prelim', not 'welcome'.
             if (match is null && names.Any(n => Group(n) == "welcome"))
                 match = groups.GetValueOrDefault("prelim");
-            if (match is null)
+            var line = ruled?.GetValueOrDefault(key);
+            if (match is null && line is null)
                 continue;
             var number = Regex.Match(names.First(), @"_(\d+)$");
             var index = number.Success
                 ? Math.Max(0, int.Parse(number.Groups[1].Value, CultureInfo.InvariantCulture) - 1)
                 : 0;
-            var fields = match[index % match.Count]
+            var fields = (line ?? match![index % match.Count])
                 .Where(p => p.Key.StartsWith("vsnd_", StringComparison.Ordinal))
                 .ToArray();
             if (fields.Length == 0)
@@ -319,9 +393,18 @@ internal static class GlobalCosmetics
                 target[key].Remove(old);
             foreach (var field in fields)
                 target[key][field.Key] = field.Value;
-            count++;
+            mapped.Add(key);
         }
-        return count;
+        return mapped;
+    }
+
+    private static KVObject ReadRules(string file)
+    {
+        using var resource = new Resource { FileName = file };
+        resource.Read(file);
+        return resource.DataBlock is BinaryKV3 data
+            ? data.Data.Root
+            : throw new InvalidDataException("Unsupported announcer response rules");
     }
 
     internal static int CosmeticSkin(KVObject? groups, int skin)
@@ -468,19 +551,26 @@ internal static class GlobalCosmetics
             source.Read(file.Source);
             if (target.DataBlock is not BinaryKV3 targetBank || source.DataBlock is not BinaryKV3 sourceBank)
                 throw new InvalidDataException("Unsupported announcer bank");
-            var count = MapSounds(targetBank.Data.Root, sourceBank.Data.Root);
-            if (count == 0)
+            var ruled =
+                file.Rules is not null && file.SourceRules is not null
+                    ? RuleMatches(
+                        targetBank.Data.Root,
+                        sourceBank.Data.Root,
+                        ReadRules(file.Rules),
+                        ReadRules(file.SourceRules)
+                    )
+                    : null;
+            var mapped = MapSoundEvents(targetBank.Data.Root, sourceBank.Data.Root, ruled);
+            if (mapped.Count == 0)
                 throw new InvalidDataException("No matching announcer events; refusing an unchanged voice pack");
-            matched += count;
-            var selectedSounds = sourceBank
-                .Data.Root.Values.SelectMany(SoundNames)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            matched += mapped.Count;
+            // Some packs have no line for an event at all (Nature's Prophet never
+            // recorded a double kill). The standard line stays there and the user
+            // is told, instead of losing the whole pack.
             var remaining = targetBank
-                .Data.Root.Where(p => SoundNames(p.Value).Any(n => !selectedSounds.Contains(n)))
+                .Data.Root.Where(p => !mapped.Contains(p.Key) && SoundNames(p.Value).Any())
                 .Select(p => p.Key)
                 .ToArray();
-            if (file.Kind == "mega_kills" && remaining.Length > 0)
-                throw new InvalidDataException("Incomplete killing-spree replacement: " + string.Join(", ", remaining));
             unmatched.AddRange(remaining);
             foreach (var (key, value) in sourceBank.Data.Root)
                 if (!targetBank.Data.Root.ContainsKey(key))

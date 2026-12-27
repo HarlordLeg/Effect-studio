@@ -19,7 +19,8 @@ internal static class TesterWearableHost
         bool MetadataOnly = false,
         bool IndependentRuntime = false,
         bool RetainParticles = false,
-        bool KeepSlotGeometry = false
+        bool KeepSlotGeometry = false,
+        string[]? Snapshots = null
     );
 
     private sealed record HostEntry(string Host, string Input, string Output, Donor[] Donors);
@@ -112,6 +113,24 @@ internal static class TesterWearableHost
             .SelectMany(m => m.Mesh.Attachments.Values)
             .SelectMany(a => a)
             .Any(i => simulated.Contains(i.Name) || !host.Contains(i.Name));
+
+    // The same holds for a point cloud skinned to such bones: without them the
+    // flames of a nunchaku's hanging stick gather at the hero instead.
+    internal static bool BonesMissing(IEnumerable<string> bones, IReadOnlySet<string> host) =>
+        bones.Any(b => b.Length > 0 && !host.Contains(b));
+
+    static string[] SnapshotBones(string file)
+    {
+        using var resource = new Resource { FileName = file };
+        resource.Read(file);
+        var data = (resource.DataBlock as BinaryKV3)?.Data.Root;
+        if (data is null || !data.TryGetValue("attributes", out var attributes))
+            return [];
+        var skinned = attributes.Values.Any(a => a.TryGetValue("type", out var t) && t.ToString(null) == "skinning");
+        return skinned && data.TryGetValue("string_list", out var names)
+            ? names.Values.Select(n => n.ToString(null)).ToArray()
+            : [];
+    }
 
     internal static int[] DonorOrder(KVObject host, IReadOnlyList<KVObject> donors)
     {
@@ -278,7 +297,11 @@ internal static class TesterWearableHost
                         MetadataOnly = independent || MetadataOnly(d.MetadataOnly, model.Data),
                         RetainParticles =
                             preserveRuntime
-                            || simulated.Count > 0 && PointsMoveWithWearable(model, simulated, hostBones)
+                            || simulated.Count > 0
+                                && (
+                                    PointsMoveWithWearable(model, simulated, hostBones)
+                                    || (d.Snapshots ?? []).Any(s => BonesMissing(SnapshotBones(s), hostBones))
+                                )
                             || IndependentCloth(host.Host, d.SourceModel)
                             || d.IndependentRuntime
                                 && (

@@ -189,7 +189,7 @@ test('legacy and new builders preserve expanded arcana activities and packed rep
                 activityRulesV9: true,
                 heroActivitiesV4: true,
                 crystalMaidenArcanaRuntimeV1: true,
-                testerWearableHostV2: true,
+                testerWearableHostV2: true, wearableSnapshotBonesV1: true,
                 testerRuntimeBindingsV3: true,
                 testerImporterRootProfilesV4: true,
                 immortalRuntimeFixesV1: true

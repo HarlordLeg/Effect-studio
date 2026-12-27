@@ -189,3 +189,79 @@ try
 }
 catch (TargetInvocationException error) when (error.InnerException is InvalidDataException) { }
 Console.WriteLine("Baked courier materials, named styles and invalid style rejection passed.");
+
+// Packs name their files freely; the game's response rules say which line
+// answers which event. A rare variation never replaces the regular line.
+static KVObject Rules(params (string Name, string[] Lines)[] rows)
+{
+    var root = KVObject.Collection();
+    root["m_ResponseGroups"] = KVObject.Array(
+        rows.Select(row =>
+        {
+            var group = KVObject.Collection();
+            group["m_name"] = new KVObject(row.Name);
+            group["m_responses"] = KVObject.Array(
+                row.Lines.Select(line =>
+                {
+                    var response = KVObject.Collection();
+                    response["m_type"] = new KVObject("SPEAK");
+                    response["m_value"] = new KVObject(line);
+                    return response;
+                })
+            );
+            return group;
+        })
+    );
+    return root;
+}
+var cosmetics = method.DeclaringType!;
+object? Call(string name, params object?[] args) =>
+    cosmetics.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, args);
+const string spree = "announcer_killing_spree_";
+var stockBank = KVObject.Collection();
+foreach (var name in new[] { "kill_rampage_01", "kill_dominate_01", "kill_double_01" })
+    stockBank[spree + "announcer_" + name] = Event("sounds/vo/announcer_killing_spree/announcer_" + name + ".vsnd");
+var pirate = KVObject.Collection();
+foreach (var name in new[] { "plundered", "spree_03", "rare" })
+    pirate["announcer_dlc_p_killing_spree_" + name] = Event("sounds/vo/announcer_dlc_p_killing_spree/" + name + ".vsnd");
+var stockRules = Rules(
+    (spree + "CustomIsKillMessageIsQuintupleKillIsPlayerTeam_Dire", [spree + "announcer_kill_rampage_01"]),
+    (spree + "CustomIsKillMessageIsFourSpreeIsPlayerTeam_Dire", [spree + "announcer_kill_dominate_01"]),
+    (spree + "CustomIsKillMessageIsDoubleKillIsPlayerTeam_Dire", [spree + "announcer_kill_double_01"])
+);
+var pirateRules = Rules(
+    (
+        "announcer_dlc_p_killing_spree_CustomIsKillMessageIsQuintupleKillIsPlayerTeam_DireIsAnnouncerKillingSpreeVoice_PChance_20%",
+        ["announcer_dlc_p_killing_spree_rare"]
+    ),
+    (
+        "announcer_dlc_p_killing_spree_CustomIsAnnouncerKillingSpreeVoice_PIsKillMessageIsQuintupleKillIsPlayerTeam_Dire",
+        ["announcer_dlc_p_killing_spree_plundered"]
+    ),
+    (
+        "announcer_dlc_p_killing_spree_CustomIsKillMessageIsFourSpreeIsPlayerTeam_DireIsAnnouncerKillingSpreeVoice_P",
+        ["ANNOUNCER_dlc_p_killing_spree_spree_03"]
+    )
+);
+var rampage = pirate["announcer_dlc_p_killing_spree_plundered"]["vsnd_files"];
+var dominate = pirate["announcer_dlc_p_killing_spree_spree_03"]["vsnd_files"];
+var ruled = Call("RuleMatches", stockBank, pirate, stockRules, pirateRules);
+var mapped = (HashSet<string>)Call("MapSoundEvents", stockBank, pirate, ruled)!;
+if (
+    mapped.Count != 2
+    || mapped.Contains(spree + "announcer_kill_double_01")
+    || !ReferenceEquals(stockBank[spree + "announcer_kill_rampage_01"]["vsnd_files"], rampage)
+    || !ReferenceEquals(stockBank[spree + "announcer_kill_dominate_01"]["vsnd_files"], dominate)
+)
+    throw new Exception("Response rules must decide which line answers an event");
+Console.WriteLine("Announcer lines follow the game's response rules; an event without a line keeps the standard one.");
+
+var bones = Assembly
+    .Load("Dota2UnusualPatcher")
+    .GetType("TesterWearableHost")!
+    .GetMethod("BonesMissing", BindingFlags.NonPublic | BindingFlags.Static)!;
+bool Missing(params string[] names) =>
+    (bool)bones.Invoke(null, new object[] { names, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Hand" } })!;
+if (!Missing("", "hand", "chain_07") || Missing("", "HAND"))
+    throw new Exception("Effects skinned to wearable-only bones must stay on the wearable");
+Console.WriteLine("Snapshot effects on wearable-only bones stay on the wearable.");
