@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { preferEquippedArcanaParticles } from '../lib/arcana-particle-priority.mjs';
-import { particleOverridePlan } from '../lib/native-overrides.mjs';
+import { particleOverridePlan, withoutAbsentEffects } from '../lib/native-overrides.mjs';
 import { resolveIndexedSoundEvents } from '../lib/sound-overrides.mjs';
 import { publicArcanaChoice, completePublicArcanas } from '../lib/public-arcanas.mjs';
 const make = (id, slot, source, hero = 'faceless_void') => ({
@@ -53,15 +53,23 @@ test('two explicit items of one hero share one effect file: the main weapon supp
     assert.deepEqual(shared, [['game-b', 'game-a']]);
   }
 });
-test('items of different heroes that claim one effect still conflict', () => {
-  assert.throws(
-    () =>
-      particleOverridePlan([
-        make('game-a', 'head', 'particles/a.vpcf_c', 'axe'),
-        make('game-b', 'weapon', 'particles/b.vpcf_c', 'lina')
-      ]),
-    /Конфликт/
-  );
+test('items of different heroes that claim one effect leave it stock and are named', () => {
+  const rows = [
+    make('game-a', 'head', 'particles/a.vpcf_c', 'axe'),
+    make('game-b', 'weapon', 'particles/b.vpcf_c', 'lina'),
+    make('game-c', 'weapon', 'particles/c.vpcf_c', 'zuus')
+  ];
+  for (const order of [rows, [...rows].reverse()]) {
+    const stock = new Map(),
+      plan = particleOverridePlan(order, undefined, (target, claimed) =>
+        stock.set(
+          target,
+          claimed.map(c => c.item.id)
+        )
+      );
+    assert.equal(plan.has('particles/ability.vpcf_c'), false);
+    assert.deepEqual([...stock.get('particles/ability.vpcf_c')].sort(), ['game-a', 'game-b', 'game-c']);
+  }
 });
 test('sound index resolves case differences, skips absent old targets with a warning, but never accepts a missing replacement', () => {
   const index = [{ name: 'sounds.vsndevts_c', events: ['Hero_Razor.Attack', 'Hero_Razor.ArcAttack'] }],
@@ -131,4 +139,31 @@ test('selected Healing Ward icon takes priority over Juggernaut arcana without o
     assert.equal(particleOverridePlan(fixed).get('particles/ability.vpcf_c').source, 'particles/arc.vpcf_c');
   }
   assert.equal(JSON.stringify([arc, ward]), before);
+});
+test('an effect the game names but no longer has is left out, everything else stays', () => {
+  const here = 'particles/here.vpcf_c',
+    store = { has: name => name === here },
+    native = {
+      entries: [
+        { type: 'particle', target: 'particles/a.vpcf_c', source: here },
+        { type: 'particle', target: 'particles/b.vpcf_c', source: 'particles/gone.vpcf_c' },
+        { type: 'model', target: 'models/a.vmdl_c', source: 'models/gone.vmdl_c' }
+      ],
+      particles: [here, 'particles/gone.vpcf', 'harlord/particles/own.vpcf_c'],
+      particleReplacements: { 'particles/a.vpcf': here, 'particles/b.vpcf': 'particles/gone.vpcf_c' }
+    },
+    before = JSON.stringify(native),
+    { native: next, absent } = withoutAbsentEffects(store, { id: 'game-1' }, native);
+  assert.deepEqual(absent, ['particles/gone.vpcf_c']);
+  assert.deepEqual(
+    next.entries.map(e => e.source),
+    [here, 'models/gone.vmdl_c']
+  );
+  assert.deepEqual(next.particles, [here, 'harlord/particles/own.vpcf_c']);
+  assert.deepEqual(next.particleReplacements, { 'particles/a.vpcf': here });
+  assert.equal(JSON.stringify(native), before);
+  assert.equal(withoutAbsentEffects({ has: () => true }, { id: 'game-1' }, native).native, native);
+  assert.equal(withoutAbsentEffects(store, { id: 'arcana:axe:body' }, native).native, native);
+  const empty = { ...native, entries: [], particles: ['particles/error/null.vpcf_c'], particleReplacements: {} };
+  assert.equal(withoutAbsentEffects(store, { id: 'game-1' }, empty).native, empty);
 });

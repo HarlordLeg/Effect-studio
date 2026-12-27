@@ -52,7 +52,12 @@ internal static class ModelAttachments
         return resource.DataBlock switch
         {
             Model model => Of(model.Attachments)
-                .Concat(model.GetEmbeddedMeshes().SelectMany(m => Of(m.Mesh.Attachments)))
+                .Concat(
+                    MeshPoints
+                        .Of(resource)
+                        .Where(p => bones is null || p.Bones.All(b => b.Length == 0 || bones.Contains(b)))
+                        .Select(p => p.Name)
+                )
                 .ToArray(),
             Mesh mesh => Of(mesh.Attachments).ToArray(),
             ParticleSystem particle => Points(particle.Data).ToArray(),

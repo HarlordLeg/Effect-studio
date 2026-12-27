@@ -107,12 +107,11 @@ internal static class TesterWearableHost
 
     // An effect of a wearable that keeps its own model still runs on the hero, where it survives Hex. It has to stay on
     // the wearable when one of its points hangs on a bone that only the wearable moves.
-    internal static bool PointsMoveWithWearable(Model model, IReadOnlySet<string> simulated, IReadOnlySet<string> host) =>
-        model
-            .GetEmbeddedMeshes()
-            .SelectMany(m => m.Mesh.Attachments.Values)
-            .SelectMany(a => a)
-            .Any(i => simulated.Contains(i.Name) || !host.Contains(i.Name));
+    internal static bool PointsMoveWithWearable(
+        Resource resource,
+        IReadOnlySet<string> simulated,
+        IReadOnlySet<string> host
+    ) => MeshPoints.Of(resource).SelectMany(p => p.Bones).Any(b => simulated.Contains(b) || !host.Contains(b));
 
     // The same holds for a point cloud skinned to such bones: without them the
     // flames of a nunchaku's hanging stick gather at the hero instead.
@@ -299,7 +298,7 @@ internal static class TesterWearableHost
                             preserveRuntime
                             || simulated.Count > 0
                                 && (
-                                    PointsMoveWithWearable(model, simulated, hostBones)
+                                    PointsMoveWithWearable(resource, simulated, hostBones)
                                     || (d.Snapshots ?? []).Any(s => BonesMissing(SnapshotBones(s), hostBones))
                                 )
                             || IndependentCloth(host.Host, d.SourceModel)

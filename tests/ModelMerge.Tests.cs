@@ -1361,6 +1361,15 @@ internal static class ModelMergeTests
         Check(mesh["m_attachments"][0]["value"]["m_influenceNames"][0].ToString(null) == "staff");
         Check(mesh["m_attachments"][1]["value"]["m_influenceNames"][0].ToString(null) == "Spine_1");
         Check(mesh["m_attachments"].Values.Count() == 3);
+        // Points come from the mesh description alone: the Spectre arcana's vertices cannot be unpacked here.
+        var described = KVObject.Collection();
+        var held = Attachment("attach_eye_l", "head");
+        held["value"]["m_influenceNames"] = Array(new KVObject("head"), new KVObject("unused"));
+        held["value"]["m_nInfluences"] = new KVObject(1);
+        described["m_attachments"] = Array(held);
+        var read = MeshPoints.Of(described).Single();
+        Check(read.Name == "attach_eye_l" && read.Bones.SequenceEqual(new[] { "head" }));
+        Check(!MeshPoints.Of(KVObject.Collection()).Any());
         // Two merged blades name the same point: the effect of each follows its own copy.
         KVObject Effect(string entity, string point)
         {

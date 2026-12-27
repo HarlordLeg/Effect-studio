@@ -116,7 +116,7 @@ internal sealed class WearablePoints
         var text = model.Data["m_modelInfo"].TryGetValue("m_keyValueText", out var value) ? value.ToString(null) : "";
         return (
             model
-                .Attachments.Keys.Concat(model.GetEmbeddedMeshes().SelectMany(m => m.Mesh.Attachments.Keys))
+                .Attachments.Keys.Concat(MeshPoints.Of(resource).Select(p => p.Name))
                 .Distinct(StringComparer.Ordinal)
                 .ToArray(),
             Launch.Matches(text).Select(m => m.Groups[1].Value).Distinct().ToArray()

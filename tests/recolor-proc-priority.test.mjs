@@ -15,13 +15,13 @@ test('a recolored shared Basher proc beats its exact original in either hand ord
     assert.equal(particleOverridePlan(order).get(target).source, colored);
   assert.equal(JSON.stringify(rows), before);
 });
-test('distinct proc colors, unrelated effects and different heroes remain explicit conflicts', () => {
+test('distinct proc colors and unrelated effects of one hero remain explicit conflicts', () => {
   for (const pair of [
     [choice(colored), choice(colored.replace('f91b2b5de750c9ba86c28439', 'aaaaaaaaaaaaaaaaaaaaaaaa'))],
-    [choice(colored), choice('particles/another.vpcf_c')],
-    [choice(colored), choice(source, 'other')]
+    [choice(colored), choice('particles/another.vpcf_c')]
   ])
     assert.throws(() => particleOverridePlan(pair), /Конфликт замен/);
+  assert.equal(particleOverridePlan([choice(colored), choice(source, 'other')]).has(target), false);
 });
 test('a gold and a plain Basher build together: the main hand supplies the shared proc', () => {
   const gold = source.replace('am_basher', 'am_basher_gold');
