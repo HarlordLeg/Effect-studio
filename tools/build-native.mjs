@@ -91,6 +91,7 @@ try {
         !caps.announcerSemanticV2 ||
         !caps.announcerRulesV1 ||
         !caps.wearableSnapshotBonesV1 ||
+        !caps.wearableSnapshotPosesV1 ||
         !caps.personaScaleV1 ||
         !caps.minimapIconsV2 ||
         !caps.minimapIconsV1 ||

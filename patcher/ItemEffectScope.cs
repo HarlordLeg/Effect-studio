@@ -47,7 +47,7 @@ internal static class ItemEffectScope
 
     // Mesh vertices can be authored in a bind pose different from the model/hero.
     // Snapshots have no per-mesh inverse binds: bake that difference into their points.
-    static Dictionary<string, Matrix4x4> Poses(Model model, Dictionary<string, Matrix4x4>? shared = null)
+    internal static Dictionary<string, Matrix4x4> Poses(Model model, Dictionary<string, Matrix4x4>? shared = null)
     {
         var sk = model.Data["m_modelSkeleton"];
         var names = sk["m_boneName"].Values.Select(v => v.ToString(null)).ToArray();

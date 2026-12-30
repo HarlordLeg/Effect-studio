@@ -487,6 +487,29 @@ internal static class ModelMergeTests
                         && filtered[0].Bones[0] == "head"
                         && filtered[0].Position == geometry[0].Position
                 );
+                // A point cloud of a wearable turned a quarter against its hero lands on the hero's bone.
+                var turned = new Dictionary<string, System.Numerics.Matrix4x4>
+                {
+                    ["tail"] = System.Numerics.Matrix4x4.CreateRotationZ(-MathF.PI / 2),
+                };
+                var straight = new Dictionary<string, System.Numerics.Matrix4x4>
+                {
+                    ["tail"] = System.Numerics.Matrix4x4.CreateTranslation(0, 0, 5),
+                };
+                ItemEffectScope.Snapshot(snapshotFile, new[] { authored[1] });
+                Check(!SnapshotPoses.Apply(snapshotFile, straight, straight));
+                Check(SnapshotPoses.Apply(snapshotFile, turned, straight));
+                using (var moved = new ValveResourceFormat.Resource { FileName = snapshotFile })
+                {
+                    moved.Read(snapshotFile);
+                    var cloud = moved.Blocks.OfType<ValveResourceFormat.Blocks.ParticleSnapshot>().Single();
+                    var point = cloud
+                        .AttributeData.Single(p => p.Key.Name == "position")
+                        .Value.Cast<System.Numerics.Vector3>()
+                        .Single();
+                    Check(System.Numerics.Vector3.Distance(point, new(-2, 1, 8)) < 0.001f);
+                    Check(cloud.AttributeData.Any(p => p.Key.Name == "skinning"));
+                }
                 var hitboxDef = KVObject.Collection();
                 var sampler = KVObject.Collection();
                 sampler["_class"] = new KVObject("C_INIT_CreateOnModel");

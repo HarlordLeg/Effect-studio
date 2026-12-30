@@ -341,7 +341,7 @@ test('tester Techies host merge is accepted after verified arcana assembly', asy
         const caps = JSON.parse(await originalRun(exe, args, options));
         return JSON.stringify({
           ...caps,
-          testerWearableHostV2: true, wearableSnapshotBonesV1: true,
+          testerWearableHostV2: true, wearableSnapshotBonesV1: true, wearableSnapshotPosesV1: true,
           testerRuntimeBindingsV3: true,
           testerImporterRootProfilesV4: true,
           immortalRuntimeFixesV1: true

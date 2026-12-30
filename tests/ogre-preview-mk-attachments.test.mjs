@@ -98,7 +98,7 @@ test('new MK host pass processes its root particles even without a base-wearable
     run: async (_, a) => {
       if (a[0] === '--capabilities')
         return JSON.stringify({
-          testerWearableHostV2: true, wearableSnapshotBonesV1: true,
+          testerWearableHostV2: true, wearableSnapshotBonesV1: true, wearableSnapshotPosesV1: true,
           testerRuntimeBindingsV3: true,
           testerImporterRootProfilesV4: true,
           immortalRuntimeFixesV1: true,

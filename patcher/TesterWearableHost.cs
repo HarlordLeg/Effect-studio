@@ -446,6 +446,7 @@ internal static class TesterWearableHost
                         + ": дополнительные кости сохранены без импорта анимационных слоёв; нужна проверка в игре: "
                         + string.Join(", ", extras)
                 );
+            var hostPoses = ItemEffectScope.Poses((Model)combined.DataBlock!);
             foreach (var d in active)
             {
                 if (fallback.Contains(d.Input))
@@ -453,6 +454,14 @@ internal static class TesterWearableHost
                     File.Copy(d.Input, d.Hidden, true);
                     File.Copy(d.Input, d.Visible, true);
                     continue;
+                }
+                if (!d.RetainParticles && d.Snapshots is { Length: > 0 })
+                {
+                    using var worn = new Resource { FileName = d.Input };
+                    worn.Read(d.Input);
+                    var wornPoses = ItemEffectScope.Poses((Model)worn.DataBlock!);
+                    foreach (var snapshot in d.Snapshots)
+                        SnapshotPoses.Apply(snapshot, wornPoses, hostPoses);
                 }
                 var hideSlotGeometry =
                     !d.KeepSlotGeometry && !d.IndependentRuntime && !IndependentCloth(host.Host, d.SourceModel);
