@@ -30,24 +30,6 @@ internal static class ModelMergeTests
 
     public static int Main()
     {
-        { // A stock mesh is disabled at its own index, without altering other meshes or the default group.
-            var model = KVObject.Collection();
-            model["m_refMeshGroupMasks"] = Array(new KVObject(1UL), new KVObject(16UL), new KVObject(32UL));
-            model["m_nDefaultMeshGroupMask"] = new KVObject(49UL);
-            var legacy = KVObject.Collection();
-            legacy["name"] = new KVObject("base");
-            legacy["mesh_index"] = new KVObject(0);
-            var modern = KVObject.Collection();
-            modern["m_Name"] = new KVObject("base_triangle");
-            modern["m_nMeshIndex"] = new KVObject(1);
-            ModelMerge.HideHostMeshes(model, [modern, legacy], ["base", "base_triangle"]);
-            Check(
-                model["m_refMeshGroupMasks"]
-                    .Values.Select(mask => mask.ToUInt64(null))
-                    .SequenceEqual(new ulong[] { 0, 0, 32 })
-            );
-            Check(model["m_nDefaultMeshGroupMask"].ToUInt64(null) == 49);
-        }
         { // A merged head stays while the game keeps picking the body's own one (Primal Beast).
             var model = KVObject.Collection();
             model["m_meshGroups"] = Array(

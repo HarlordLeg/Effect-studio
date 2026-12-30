@@ -34,7 +34,6 @@ internal static class ModelMerge
         string? SkeletonReference = null,
         string? HostModel = null,
         bool TesterImporterRoots = false,
-        string[]? HideHostMeshes = null,
         string[]? WornSlots = null,
         Dictionary<string, string>? HostAttachmentAliases = null
     );
@@ -94,23 +93,6 @@ internal static class ModelMerge
     static int MeshIndex(KVObject row) => Number(row[Field(row, "m_nMeshIndex", "mesh_index")]);
 
     static string MeshName(KVObject row) => Text(row[Field(row, "m_Name", "name")]);
-
-    internal static void HideHostMeshes(KVObject model, IReadOnlyList<KVObject> meshes, string[] names)
-    {
-        var byName = meshes.ToLookup(MeshName, StringComparer.Ordinal);
-        var masks = Values(model, "m_refMeshGroupMasks");
-        foreach (var name in names)
-        {
-            var matching = byName[name].ToArray();
-            if (matching.Length != 1)
-                throw new InvalidDataException("Missing or ambiguous host mesh: " + name);
-            var index = MeshIndex(matching[0]);
-            if (index < 0 || index >= masks.Length)
-                throw new InvalidDataException("Host mesh index is out of range: " + name);
-            masks[index] = new KVObject(0UL);
-        }
-        model["m_refMeshGroupMasks"] = Array(masks);
-    }
 
     // A hero body carries "<slot>_@0" for its own part and "<slot>_@1" for a
     // worn one. A mod does not equip the item, so the game keeps choosing @0
@@ -917,8 +899,6 @@ internal static class ModelMerge
         var editedHostMeshes = new HashSet<int>();
         if (meshRows.Count == 0)
             throw new InvalidDataException("Merge host has no embedded meshes");
-        if (request.HideHostMeshes is { Length: > 0 } hidden)
-            HideHostMeshes(root, meshRows, hidden);
         if (request.WornSlots is { Length: > 0 } worn)
             WearSlots(root, worn);
         var chunks = host
