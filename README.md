@@ -93,7 +93,7 @@ In the recolour window choose what to change — **Item**, **Effects**, **Abilit
 | **Tint** | Multiplies the original colour by the chosen one; dark areas may stay dark |
 | **Recolor entire surface** | Colours even very dark areas; the look may differ noticeably from the original |
 
-Effects can be coloured all at once or one by one. **Include child effects** applies the colour to the dependent parts of an effect as well. Some glow comes from materials or particles and is tuned separately; normal maps and technical masks are not ordinary colour textures.
+Effects can be coloured all at once or one by one. An item color also reaches the item's own effects while **Include effects** is on; effects with a color of their own keep it. **Include child effects** (on by default) applies the colour to the dependent parts of an effect as well. Some glow comes from materials or particles and is tuned separately; normal maps and technical masks are not ordinary colour textures.
 
 ## Saved builds
 

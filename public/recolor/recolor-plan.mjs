@@ -28,6 +28,16 @@ export function particleTargets(inventory, path, children = false) {
   }
   return [...seen];
 }
+// Some items are drawn by their effects: Templar Assassin's Focal Resonance is a
+// blade of light. Item colour reaches them too, except the ones given their own.
+export function paintWithItem(inventory, particles, color) {
+  const out = clearWithItem(particles);
+  for (const { path } of inventory.particles ?? []) if (!out[path]) out[path] = { ...color, withItem: true };
+  return out;
+}
+export function clearWithItem(particles) {
+  return Object.fromEntries(Object.entries(particles).filter(([, c]) => !c.withItem));
+}
 export function particleRecords(inventory, colors) {
   const byPath = new Map((inventory.particles ?? []).map(p => [p.path, p]));
   return Object.entries(colors).map(([path, c]) => {

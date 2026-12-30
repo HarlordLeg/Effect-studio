@@ -182,6 +182,61 @@ internal static class ParticleRecolorTests
                 );
             }
         }
+        // Site recolour: only the coloured texture gets a copy, and the particle points to it.
+        var warp = O("C_OP_RenderSprites");
+        warp["m_bRefract"] = new KVObject(true);
+        warp["m_hTexture"] = new KVObject("materials/test/normal.vtex") { Flag = KVFlag.Resource };
+        root["m_Renderers"].Add(warp);
+        string painted = Path.Combine(dir, "neutral.vpcf_c"),
+            paintedOut = Path.Combine(dir, "neutral-out.vpcf_c"),
+            copy = Path.Combine(dir, "neutral-copy.vtex_c"),
+            untouched = Path.Combine(dir, "neutral-normal.vtex_c");
+        WriteKv(painted, root);
+        File.WriteAllText(
+            manifest,
+            JsonSerializer.Serialize(
+                new
+                {
+                    paths = new Dictionary<string, string>
+                    {
+                        ["materials/test/color.vtex"] = "harlord/neutral/color.vtex",
+                        ["materials/test/normal.vtex"] = "harlord/neutral/normal.vtex",
+                    },
+                    neutralTextures = true,
+                    files = new object[]
+                    {
+                        new
+                        {
+                            input = painted,
+                            output = paintedOut,
+                            name = "particles/test.vpcf",
+                        },
+                        new
+                        {
+                            input = texture,
+                            output = copy,
+                            name = "materials/test/color.vtex",
+                        },
+                        new
+                        {
+                            input = texture,
+                            output = untouched,
+                            name = "materials/test/normal.vtex",
+                        },
+                    },
+                }
+            )
+        );
+        assembly.GetType("ResourceRelocator")!.GetMethod("Run")!.Invoke(null, new object[] { manifest });
+        Check(File.Exists(copy) && !File.Exists(untouched), "Only colour textures may get a grey copy");
+        using (var resource = new Resource { FileName = paintedOut })
+        {
+            resource.Read(paintedOut);
+            var rows = ((ParticleSystem)resource.DataBlock!).Data["m_Renderers"];
+            Check(rows[0]["m_hTexture"].ToString(null) == "harlord/neutral/color.vtex", "Grey copy is not used");
+            Check(rows[1]["m_hTexture"].ToString(null) == "materials/test/normal.vtex", "Distortion map was replaced");
+            Check(rows[0]["m_vecColorScale"]["m_LiteralColor"][0].ToInt32(null) == 229, "Particle was repainted");
+        }
         Console.WriteLine(
             "Particle RGB regression passed: renderer, lerp, CP remap, defaults, alpha and color-only texture neutralization."
         );

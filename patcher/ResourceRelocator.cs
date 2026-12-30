@@ -22,8 +22,44 @@ internal static class ResourceRelocator
         FileEntry[] Files,
         Dictionary<string, string> Paths,
         bool Watermark = false,
-        bool RecolorParticleTextures = false
+        bool RecolorParticleTextures = false,
+        bool NeutralTextures = false
     );
+
+    // Effects painted on the site: a texture with a colour of its own (Focal Resonance's
+    // yellow flares) would mix into the chosen one, so the effect gets a grey copy of it.
+    // Writes only the copies that differ; a particle that needs none is not written.
+    private static Request NeutralizeTextures(Request request)
+    {
+        var used = new Dictionary<FileEntry, string[]>();
+        foreach (var file in request.Files.Where(f => f.Input.EndsWith(".vpcf_c", StringComparison.Ordinal)))
+        {
+            using var scan = new Resource { FileName = file.Input };
+            scan.Read(file.Input);
+            if (scan.DataBlock is ParticleSystem ps)
+                used[file] = ParticleRecolor.ColorTextures(ps, scan).ToArray();
+        }
+        var wanted = used.Values.SelectMany(n => n).ToHashSet(StringComparer.Ordinal);
+        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var file in request.Files.Where(f => f.Input.EndsWith(".vtex_c", StringComparison.Ordinal)))
+        {
+            if (file.Name is null || !wanted.Contains(file.Name))
+                continue;
+            using var resource = new Resource { FileName = file.Input };
+            resource.Read(file.Input);
+            if (
+                resource.DataBlock is Texture texture
+                && EditorTextures.HasOwnColor(texture)
+                && EditorTextures.NeutralizeColor(texture, file.Output)
+            )
+                paths[file.Name] = request.Paths[file.Name];
+        }
+        return request with
+        {
+            Paths = paths,
+            Files = used.Where(p => p.Value.Any(paths.ContainsKey)).Select(p => p.Key).ToArray(),
+        };
+    }
 
     public static void Run(string manifest)
     {
@@ -36,6 +72,8 @@ internal static class ResourceRelocator
             ResourceWatermark.Run(manifest);
             return;
         }
+        if (request.NeutralTextures)
+            request = NeutralizeTextures(request);
         var colorTextures = new HashSet<string>(StringComparer.Ordinal);
         if (request.RecolorParticleTextures)
             foreach (var source in request.Files.Where(f => f.Color is not null))

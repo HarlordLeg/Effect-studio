@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { recolorInventory, recolorBuildProject, testerRecolorRoute } from '../lib/tester/recolor.mjs';
 import { particleTargets, particleRecords, selectCast, materialTintEdits } from '../public/tester/recolor-plan.mjs';
+import { paintWithItem, clearWithItem } from '../public/recolor/recolor-plan.mjs';
+import { neutralEffectTextures } from '../lib/editor/neutral-textures.mjs';
 import { RecolorPreview } from '../public/tester/recolor-preview.mjs';
 const sha = 'a'.repeat(64),
   row = { heroId: 'hero', itemId: 'hat', slot: 'head' },
@@ -131,9 +136,6 @@ test('edited tester build preserves VPK number and project owner on job download
   });
 });
 
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { startServer } from '../server.mjs';
 import { EditorBuildService } from '../lib/editor/build-service.mjs';
 import { AssetStore, Vpk } from '../lib/vpk.mjs';
@@ -289,5 +291,65 @@ test('tester entry static imports load before authentication, protected editor s
   } finally {
     app.previews.dispose();
     await new Promise(r => app.server.close(r));
+  }
+});
+test('item color reaches its effects and leaves those with a color of their own', () => {
+  const inventory = { particles: [p('particles/blade.vpcf_c'), p('particles/flare.vpcf_c')] },
+    own = { 'particles/flare.vpcf_c': { hex: '#ff0000', brightness: 1 } };
+  const blue = paintWithItem(inventory, own, { hex: '#0040ff', brightness: 1 }),
+    green = paintWithItem(inventory, blue, { hex: '#00ff00', brightness: 2 });
+  assert.equal(blue['particles/blade.vpcf_c'].hex, '#0040ff');
+  assert.equal(green['particles/blade.vpcf_c'].hex, '#00ff00');
+  assert.deepEqual(green['particles/flare.vpcf_c'], own['particles/flare.vpcf_c']);
+  assert.deepEqual(clearWithItem(green), own);
+});
+test('painted effects get grey copies of colored textures, shared game files stay', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neutral-textures-')),
+    refs = names => {
+      const strings = names.map(n => Buffer.from(n + '\0')),
+        head = 8 + names.length * 16,
+        b = Buffer.alloc(28 + head + strings.reduce((n, s) => n + s.length, 0));
+      b.writeUInt32LE(b.length);
+      b.writeUInt32LE(8, 8);
+      b.writeUInt32LE(1, 12);
+      b.write('RERL', 16);
+      b.writeUInt32LE(8, 20);
+      b.writeUInt32LE(b.length - 28, 24);
+      b.writeUInt32LE(8, 28);
+      b.writeUInt32LE(names.length, 32);
+      let at = 28 + head;
+      strings.forEach((s, i) => {
+        b.writeBigUInt64LE(BigInt(i + 1), 36 + i * 16);
+        b.writeBigInt64LE(BigInt(at - (44 + i * 16)), 44 + i * 16);
+        s.copy(b, at);
+        at += s.length;
+      });
+      return b;
+    };
+  try {
+    const files = new Map([['particles/blade.vpcf_c', refs(['materials/yellow.vtex', 'materials/grey.vtex'])]]),
+      builder = {
+        root: dir,
+        config: { patcher: 'patcher.exe' },
+        store: { read: name => Buffer.from(name) },
+        async run(_, [mode, manifest]) {
+          const request = JSON.parse(fs.readFileSync(manifest));
+          assert.equal(mode, '--relocate');
+          assert.equal(request.neutralTextures, true);
+          assert.match(
+            request.paths['materials/yellow.vtex'],
+            /^harlord\/neutral\/[a-f0-9]{12}\/materials\/yellow\.vtex$/
+          );
+          for (const file of request.files)
+            if (file.name !== 'materials/grey.vtex') fs.writeFileSync(file.output, 'new ' + file.name);
+        }
+      };
+    const added = await neutralEffectTextures(builder, files, [...files.keys()], dir);
+    assert.equal(added.size, 1);
+    assert.match([...added.keys()][0], /^harlord\/neutral\/.*\/materials\/yellow\.vtex_c$/);
+    assert.equal(files.size, 1);
+    assert.equal(String(files.get('particles/blade.vpcf_c')), 'new particles/blade.vpcf');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

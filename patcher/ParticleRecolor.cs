@@ -276,6 +276,12 @@ internal static class ParticleRecolor
                 {
                     if (pair.Key == "m_hTexture")
                     {
+                        // A single channel carries a shape, not a colour.
+                        if (
+                            node.TryGetValue("m_nTextureChannels", out var channels)
+                            && !channels.ToString(null).Contains("_RGB", StringComparison.Ordinal)
+                        )
+                            continue;
                         var value = pair.Value;
                         string? name = null;
                         if (value.ValueType == KVValueType.UInt64)
@@ -303,6 +309,9 @@ internal static class ParticleRecolor
         foreach (var renderer in renderers.Values)
         {
             var cls = renderer.TryGetValue("_class", out var type) ? type.ToString(null) : "";
+            // Distortion reads its texture as a normal map.
+            if (renderer.TryGetValue("m_bRefract", out var refract) && refract.ToBoolean(null))
+                continue;
             if (cls is "C_OP_RenderSprites" or "C_OP_RenderTrails" or "C_OP_RenderRopes")
                 Visit(renderer);
         }

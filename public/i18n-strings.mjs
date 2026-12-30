@@ -22,7 +22,9 @@ export const translations = {
   'Цвет меняется сразу. Подтверждать не нужно.': 'Changes apply instantly. No confirmation needed.',
   'Вернуть оригинал в этом разделе': 'Reset this section',
   'Вернуться в каталог': 'Back to catalog',
-  'Цвет самой вещи. Эффекты настраиваются отдельно.': 'Recolor the item itself. Effects are configured separately.',
+  'Цвет самой вещи и её эффектов. Отдельный цвет эффекта задаётся на вкладке «Эффекты».':
+    'Recolor the item and its effects. Give an effect its own color on the Effects tab.',
+  'Вместе с эффектами': 'Include effects',
   'Каждый эффект может иметь свой цвет. Выберите строку или сразу все эффекты.':
     'Choose an individual effect or recolor all effects together.',
   'Каст героя и эффект способности в одном просмотре.': 'Preview the cast animation and ability effect together.',

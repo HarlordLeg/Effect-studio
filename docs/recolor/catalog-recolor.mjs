@@ -6,6 +6,8 @@ import {
   hexRgb,
   particleTargets,
   particleRecords,
+  paintWithItem,
+  clearWithItem,
   materialTintEdits,
   castOptions,
   selectCast,
@@ -30,7 +32,7 @@ const el = (tag, cls, text) => {
 };
 export function createCatalogRecolor({ api, request, getStudio, catalog, onError = null }) {
   const dialog = el('dialog', 'tr-dialog');
-  dialog.innerHTML = `<header><div><small>ПЕРЕКРАСКА ПРЕДМЕТА</small><h2 data-title></h2></div><button data-close aria-label="Закрыть перекраску">×</button></header><div class="tr-body"><section class="tr-view"><div data-stage></div><div class="tr-play"><select data-animation aria-label="Анимация каста"></select><button data-cast>▶ Показать каст</button><label><input data-repeat type="checkbox"> Повторять</label><button data-original aria-pressed="false">Сравнить с оригиналом</button></div><p data-preview-note></p></section><aside><nav aria-label="Что перекрасить"><button data-tab="item" aria-pressed="true">Предмет</button><button data-tab="particle">Эффекты</button><button data-tab="ability">Способность</button><button data-tab="icon">Иконка</button></nav><p data-purpose></p><div data-targets></div><div data-icon-preview></div><div data-color></div><label data-mode-label>Как красить<select data-mode><option value="coat">Покрасить всю поверхность</option><option value="detail">Сохранить детали</option><option value="tint">Тонировать</option></select></label><label data-child-label><input data-children type="checkbox"> Включая связанные части</label><label>Яркость <input data-brightness type="range" min="0" max="4" step="0.05" value="1"><output data-brightness-value>1×</output></label><p class="tr-live">Цвет меняется сразу. Подтверждать не нужно.</p><button data-reset>Вернуть оригинал в этом разделе</button></aside></div><footer><p data-status role="status" aria-live="polite"></p><button data-done>Вернуться в каталог</button></footer>`;
+  dialog.innerHTML = `<header><div><small>ПЕРЕКРАСКА ПРЕДМЕТА</small><h2 data-title></h2></div><button data-close aria-label="Закрыть перекраску">×</button></header><div class="tr-body"><section class="tr-view"><div data-stage></div><div class="tr-play"><select data-animation aria-label="Анимация каста"></select><button data-cast>▶ Показать каст</button><label><input data-repeat type="checkbox"> Повторять</label><button data-original aria-pressed="false">Сравнить с оригиналом</button></div><p data-preview-note></p></section><aside><nav aria-label="Что перекрасить"><button data-tab="item" aria-pressed="true">Предмет</button><button data-tab="particle">Эффекты</button><button data-tab="ability">Способность</button><button data-tab="icon">Иконка</button></nav><p data-purpose></p><div data-targets></div><div data-icon-preview></div><div data-color></div><label data-mode-label>Как красить<select data-mode><option value="coat">Покрасить всю поверхность</option><option value="detail">Сохранить детали</option><option value="tint">Тонировать</option></select></label><label data-effects-label><input data-effects type="checkbox"> Вместе с эффектами</label><label data-child-label><input data-children type="checkbox" checked> Включая связанные части</label><label>Яркость <input data-brightness type="range" min="0" max="4" step="0.05" value="1"><output data-brightness-value>1×</output></label><p class="tr-live">Цвет меняется сразу. Подтверждать не нужно.</p><button data-reset>Вернуть оригинал в этом разделе</button></aside></div><footer><p data-status role="status" aria-live="polite"></p><button data-done>Вернуться в каталог</button></footer>`;
   document.body.append(dialog);
   const css = el('link');
   css.rel = 'stylesheet';
@@ -105,9 +107,10 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
         tab !== 'ability';
     $('[data-mode-label]').hidden = !['item', 'icon'].includes(tab);
     $('[data-child-label]').hidden = !['particle', 'ability'].includes(tab);
+    $('[data-effects-label]').hidden = tab !== 'item' || !inventory?.particles.length;
     $('[data-icon-preview]').hidden = tab !== 'icon';
     $('[data-purpose]').textContent = {
-      item: 'Цвет самой вещи. Эффекты настраиваются отдельно.',
+      item: 'Цвет самой вещи и её эффектов. Отдельный цвет эффекта задаётся на вкладке «Эффекты».',
       particle: 'Каждый эффект может иметь свой цвет. Выберите строку или сразу все эффекты.',
       ability: 'Каст героя и эффект способности в одном просмотре.',
       icon: 'Картинка предмета или изменённой им способности.'
@@ -267,16 +270,20 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     $('[data-original]').setAttribute('aria-pressed', 'false');
     const old = selectedColor(),
       c = { ...old, ...patch, mode: $('[data-mode]').value, brightness: Number($('[data-brightness]').value) };
-    if (tab === 'item') state.item = c;
-    else if (tab === 'icon') state.icons[target] = c;
+    if (tab === 'item') {
+      state.item = c;
+      if ($('[data-effects]').checked) state.particles = paintWithItem(inventory, state.particles, c);
+    } else if (tab === 'icon') state.icons[target] = c;
     else
       for (const path of recolorTargets(inventory, target, $('[data-children]').checked))
-        state.particles[path] = { ...c };
+        state.particles[path] = { hex: c.hex, brightness: c.brightness, mode: c.mode };
     $('[data-brightness-value]').textContent = c.brightness + '×';
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      if (tab === 'item') void guard(liveItem)();
-      else if (tab === 'icon') void guard(liveIcon)();
+      if (tab === 'item') {
+        void guard(liveItem)();
+        liveParticles();
+      } else if (tab === 'icon') void guard(liveIcon)();
       else liveParticles();
     });
     clearTimeout(timer);
@@ -305,7 +312,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
             const edits = materialTintEdits(desc, hexRgb(state.item.hex), state.item.brightness);
             if (edits.length) next.push({ path: desc.path, sha256: desc.sha256, edits });
           }
-          if (!next.length)
+          if (!next.length && !Object.keys(state.particles).length)
             throw Error('Для этой вещи нет доступной цветовой карты. Эффекты и иконки можно менять отдельно.');
         }
       }
@@ -410,6 +417,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     if (tab === 'item') {
       await viewer?.setEffects(player.entries);
       if (viewer?.source) player.base.systems = structuredClone(viewer.getSceneDocument().systems);
+      liveParticles();
       await liveItem();
     }
   }
@@ -456,7 +464,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
       box.append(b);
     }
     if (tab !== 'item' && !rows.length) box.append(el('p', 'tr-muted', 'У этой вещи нет такого изменения.'));
-    const available = tab === 'item' ? (inventory.itemMaterials?.length ?? 0) : rows.length;
+    const available = tab === 'item' ? inventory.itemMaterials?.length || inventory.particles.length : rows.length;
     for (const n of [$('[data-color]'), $('[data-brightness]'), $('[data-mode]'), $('[data-reset]')])
       n.inert = !available;
     $('[data-cast]').disabled = tab !== 'ability' || !rows.length;
@@ -576,6 +584,9 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     say('Загружаем доступные варианты перекраски…');
     inventory = await api('/api/recolor/inventory', { selections: snapshot.payload.selections, focus: row });
     if (closed) return;
+    // On the hero itself the effects are all of its abilities: only on request.
+    const linked = Object.values(state.particles).some(c => c.withItem);
+    $('[data-effects]').checked = linked || (!state.item && row.slot !== 'hero_base');
     viewer = studio.getViewer();
     if (viewer?.source) player.attach(viewer);
     fillAnimations();
@@ -584,6 +595,7 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
     setPalette();
     say('Выберите цвет — результат появится в 3D сразу.');
     void guard(prepareItem)();
+    liveParticles();
     if (state.item) await liveItem();
   }
   for (const b of dialog.querySelectorAll('[data-tab]')) b.onclick = guard(() => chooseTab(b.dataset.tab));
@@ -596,6 +608,18 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
   $('[data-mode]').onchange = () => change({});
   $('[data-cast]').onclick = guard(() => showParticle(target, true));
   $('[data-repeat]').onchange = guard(() => showParticle(target, true));
+  $('[data-effects]').onchange = guard(async () => {
+    if (closed || !inventory) return;
+    if ($('[data-effects]').checked) {
+      if (state.item) change({});
+      return;
+    }
+    state.particles = clearWithItem(state.particles);
+    await player.restore();
+    if (closed) return;
+    if (state.item) change({});
+    else liveParticles();
+  });
   $('[data-original]').onclick = guard(async () => {
     compare = !compare;
     $('[data-original]').setAttribute('aria-pressed', String(compare));
@@ -605,18 +629,23 @@ export function createCatalogRecolor({ api, request, getStudio, catalog, onError
       if (tab === 'icon') await liveIcon();
     } else {
       if (tab === 'icon') await liveIcon();
-      else if (tab === 'item') await liveItem();
-      else if (tab === 'particle' || tab === 'ability') await showParticle(target, tab === 'ability');
+      else if (tab === 'item') {
+        liveParticles();
+        await liveItem();
+      } else if (tab === 'particle' || tab === 'ability') await showParticle(target, tab === 'ability');
     }
   });
   $('[data-reset]').onclick = guard(async () => {
     revision++;
     dirty = true;
-    if (tab === 'item') state.item = null;
-    else if (tab === 'icon') delete state.icons[target];
+    if (tab === 'item') {
+      state.item = null;
+      state.particles = clearWithItem(state.particles);
+    } else if (tab === 'icon') delete state.icons[target];
     else if (target === 'all') state.particles = {};
     else for (const p of recolorTargets(inventory, target, $('[data-children]').checked)) delete state.particles[p];
     await player.restore();
+    liveParticles();
     setPalette();
     drawTargets();
     await commit();

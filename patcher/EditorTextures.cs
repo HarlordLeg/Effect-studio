@@ -88,6 +88,27 @@ internal static class EditorTextures
 
     internal static int Faces(Texture t) => ((int)t.Flags & 0x10) != 0 ? 6 : 1;
 
+    // Block compression alone leaves up to a few percent of colour in a grey texture.
+    internal static bool HasOwnColor(Texture texture)
+    {
+        if (texture.Depth * Faces(texture) > 256)
+            return false;
+        long chroma = 0,
+            light = 0;
+        for (int layer = 0; layer < texture.Depth; layer++)
+        for (int face = 0; face < Faces(texture); face++)
+        {
+            using var bitmap = texture.GenerateBitmap((uint)layer, (Texture.CubemapFace)face);
+            foreach (var c in bitmap.Pixels)
+            {
+                int high = Math.Max(c.Red, Math.Max(c.Green, c.Blue));
+                chroma += high - Math.Min(c.Red, Math.Min(c.Green, c.Blue));
+                light += high;
+            }
+        }
+        return chroma * 10 > light;
+    }
+
     internal static bool NeutralizeColor(Texture texture, string output)
     {
         var changes = new Dictionary<(int, int), SKBitmap>();
