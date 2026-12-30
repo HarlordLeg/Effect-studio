@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { addSetEntities, readUnitDefinitions } from '../lib/set-entities.mjs';
+import { addItemUnitModels, addSetEntities, readUnitDefinitions } from '../lib/set-entities.mjs';
 import { replacementTarget } from '../lib/replacement.mjs';
 import { Builder } from '../lib/build.mjs';
 import { packVpk, Vpk } from '../lib/vpk.mjs';
@@ -312,4 +312,45 @@ test('summon effects retain RGB and bind to every summon model rather than the h
   assert.equal(effect.scope, 'hero');
   assert.deepEqual(heroEffectPlans([choice]), []);
   assert.equal(choice.item.entityReplacements.length, 2);
+});
+test('an ordinary item replaces the models of the units it names, but not its own slot or shared creeps', () => {
+  const change = (type, asset, modifier, style) => ({ type, asset, modifier, ...(style ? { style } : {}) });
+  const game = {
+    items: {
+      37192: {
+        visuals: {
+          a: change('entity_model', 'npc_dota_ringmaster_wheel', 'models/items/cosmic_wheel.vmdl'),
+          b: change('hero_model_change', 'models/heroes/ringmaster/box.vmdl', 'models/items/coffin.vmdl'),
+          c: change('entity_model', 'npc_dota_hero_ringmaster', 'models/items/cosmic_base.vmdl'),
+          d: change('entity_model', 'npc_missile', 'models/items/missile.vmdl'),
+          e: change('entity_model', 'npc_skeleton', 'models/items/skeleton.vmdl'),
+          f: change('entity_model', 'npc_unknown', 'models/items/unknown.vmdl'),
+          g: change('hero_model_change', 'models/heroes/ringmaster/pie.vmdl', 'models/items/pie_1.vmdl', '1'),
+          h: change('hero_model_change', 'models/heroes/ringmaster/tent.vmdl', 'models/items/absent.vmdl')
+        }
+      }
+    }
+  };
+  const units = {
+    npc_dota_ringmaster_wheel: { Model: 'models/heroes/ringmaster/wheel.vmdl' },
+    npc_missile: { Model: 'models/heroes/ringmaster/missile.vmdl' },
+    npc_skeleton: { Model: 'models/creeps/neutral_creeps/skeleton.vmdl' }
+  };
+  const item = styleId => ({ gameItemId: '37192', styleId, nativeOverrides: { entries: [] } });
+  const hero = {
+    model: 'models/heroes/ringmaster/base.vmdl_c',
+    defaultSlotModels: { offhand: 'models/heroes/ringmaster/missile.vmdl_c' },
+    items: [item(undefined), item('1'), { ...item('0'), setEntity: true }]
+  };
+  addItemUnitModels([hero], game, units, name => !name.includes('absent'));
+  const wheel = {
+      target: 'models/heroes/ringmaster/wheel.vmdl_c',
+      source: 'models/items/cosmic_wheel.vmdl_c',
+      type: 'model'
+    },
+    box = { target: 'models/heroes/ringmaster/box.vmdl_c', source: 'models/items/coffin.vmdl_c', type: 'model' },
+    pie = { target: 'models/heroes/ringmaster/pie.vmdl_c', source: 'models/items/pie_1.vmdl_c', type: 'model' };
+  assert.deepEqual(hero.items[0].nativeOverrides.entries, [wheel, box]);
+  assert.deepEqual(hero.items[1].nativeOverrides.entries, [wheel, box, pie]);
+  assert.deepEqual(hero.items[2].nativeOverrides.entries, []);
 });
