@@ -41,12 +41,14 @@ internal static class TerrorbladeArcana
         return [(h * 60 + 360) % 360, max == 0 ? 0 : d / max, max];
     }
 
-    internal static int[] Color(int[] rgb, int[] target, int[]? sourceColor = null)
+    // keepOffset: a color keeps its distance in hue from the source. Without it every accent takes the
+    // chosen hue itself: green tips next to cyan became blue under a purple gem.
+    internal static int[] Color(int[] rgb, int[] target, int[]? sourceColor = null, bool keepOffset = true)
     {
         var source = sourceColor is null ? Source : Hsv(sourceColor[0], sourceColor[1], sourceColor[2]);
         var hsv = Hsv(rgb[0], rgb[1], rgb[2]);
         var desired = Hsv(target[0], target[1], target[2]);
-        var h = (hsv[0] + desired[0] - source[0] + 360) % 360;
+        var h = keepOffset ? (hsv[0] + desired[0] - source[0] + 360) % 360 : desired[0];
         var s = Math.Clamp(hsv[1] * desired[1] / source[1], 0, 1);
         var v = Math.Clamp(hsv[2] * desired[2] / source[2], 0, 1);
         var c = v * s;
@@ -250,8 +252,41 @@ internal static class TerrorbladeArcana
         }
     }
 
+    // "return $GemColor;" with no fallback, the highlight of the arcana horns. It is shorter than any color.
+    private static readonly byte[] GemColorOnly = [0x19, 0xe6, 0x16, 0x46, 0x51, 0x00];
+
+    // An expression that does not fit in place goes after the data, and its pointer (relative to itself,
+    // followed by the length) is moved there.
+    private static void AppendExpression(ref byte[] bytes, Material material, int start, int length, byte[] code)
+    {
+        var data = (int)material.Offset;
+        var entry = -1;
+        var blocks = 8 + BitConverter.ToInt32(bytes, 8);
+        for (var i = 0; i < BitConverter.ToInt32(bytes, 12); i++)
+            if (bytes.AsSpan(blocks + i * 12, 4).SequenceEqual("DATA"u8))
+                entry = blocks + i * 12;
+        // Read from the file: an expression appended before this one has already made the block longer.
+        var end = entry < 0 ? -1 : data + BitConverter.ToInt32(bytes, entry + 8);
+        if (end != bytes.Length)
+            throw new InvalidDataException("Material DATA is not the last block");
+        var pointers = new List<int>();
+        for (var at = data; at <= end - 8; at += 4)
+            if (at + (long)BitConverter.ToUInt32(bytes, at) == start && BitConverter.ToInt32(bytes, at + 4) == length)
+                pointers.Add(at);
+        if (pointers.Count != 1)
+            throw new InvalidDataException("Material color expression pointer not found in DATA");
+        var next = new byte[end + code.Length];
+        bytes.CopyTo(next, 0);
+        code.CopyTo(next, end);
+        BitConverter.GetBytes(end - pointers[0]).CopyTo(next, pointers[0]);
+        BitConverter.GetBytes(code.Length).CopyTo(next, pointers[0] + 4);
+        BitConverter.GetBytes(next.Length - data).CopyTo(next, entry + 8);
+        BitConverter.GetBytes(next.Length).CopyTo(next, 0);
+        bytes = next;
+    }
+
     private static int Material(
-        byte[] bytes,
+        ref byte[] bytes,
         Material material,
         int[] rgb,
         IReadOnlySet<string>? neutral = null,
@@ -280,7 +315,8 @@ internal static class TerrorbladeArcana
                         .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
                 );
                 var code = Convert.FromHexString(hex);
-                if (code.Length < 19 || legacy && code.Length == 20)
+                var gemOnly = code.AsSpan().SequenceEqual(GemColorOnly);
+                if (!gemOnly && (code.Length < 19 || legacy && code.Length == 20))
                     continue;
                 var start = -1;
                 for (var at = (int)material.Offset; at <= end - code.Length; at++)
@@ -291,7 +327,7 @@ internal static class TerrorbladeArcana
                     }
                 if (legacy && start < 0)
                     throw new InvalidDataException("Material color expression not found in DATA");
-                var replacement = Enumerable.Repeat((byte)24, legacy ? code.Length : 19).ToArray();
+                var replacement = Enumerable.Repeat((byte)24, legacy && !gemOnly ? code.Length : 19).ToArray();
                 replacement[^1] = 0;
                 replacement[0] = 7;
                 replacement[5] = 7;
@@ -299,7 +335,7 @@ internal static class TerrorbladeArcana
                 replacement[15] = 6;
                 replacement[16] = 0x19;
                 replacement[17] = 0;
-                if (legacy && (code.Length - 19) % 2 != 0)
+                if (legacy && !gemOnly && (code.Length - 19) % 2 != 0)
                 {
                     replacement[18] = 6;
                     replacement[19] = 20;
@@ -311,7 +347,9 @@ internal static class TerrorbladeArcana
                         .CopyTo(replacement, 1 + i * 5);
                 // ABS on nonnegative RGB and paired NEGATE operations retain the value
                 // and compiled blob length, avoiding changes to NTRO pointers.
-                if (legacy)
+                if (legacy && gemOnly)
+                    AppendExpression(ref bytes, material, start, code.Length, replacement);
+                else if (legacy)
                     replacement.CopyTo(bytes, start);
                 else
                     expression["m_value"] = KVObject.Blob(replacement);
@@ -328,11 +366,11 @@ internal static class TerrorbladeArcana
         return hsv[1] >= .15 && Math.Min(distance, 360 - distance) <= 35;
     }
 
-    internal static SKColor Accent(SKColor p, int[] rgb, int[]? sourceColor = null)
+    internal static SKColor Accent(SKColor p, int[] rgb, int[]? sourceColor = null, bool keepOffset = true)
     {
         if (!IsAccent(p, sourceColor))
             return p;
-        var mapped = Color([p.Red, p.Green, p.Blue], rgb, sourceColor);
+        var mapped = Color([p.Red, p.Green, p.Blue], rgb, sourceColor, keepOffset);
         return new SKColor((byte)mapped[0], (byte)mapped[1], (byte)mapped[2], p.Alpha);
     }
 
@@ -357,7 +395,8 @@ internal static class TerrorbladeArcana
         string target,
         int[] rgb,
         int[]? sourceColor = null,
-        byte[]? originalBytes = null
+        byte[]? originalBytes = null,
+        bool keepOffset = true
     )
     {
         using var bitmap = texture.GenerateBitmap();
@@ -365,7 +404,7 @@ internal static class TerrorbladeArcana
         var changed = false;
         for (var i = 0; i < pixels.Length; i++)
         {
-            var mapped = Accent(pixels[i], rgb, sourceColor);
+            var mapped = Accent(pixels[i], rgb, sourceColor, keepOffset);
             changed |= mapped != pixels[i];
             pixels[i] = mapped;
         }
@@ -536,14 +575,16 @@ internal static class TerrorbladeArcana
                     file.Output,
                     request.Color,
                     file.SourceColor ?? (file.InferSourceColor ? TextureSourceColor(texture) : null),
-                    bytes
+                    bytes,
+                    keepOffset: file.Name?.StartsWith("materials/", StringComparison.Ordinal) != true
                 );
             }
             else if (resource.DataBlock is Material material)
             {
                 var legacy = resource.ContainsBlockType(ValveResourceFormat.BlockType.NTRO);
                 if (
-                    Material(bytes, material, request.Color, neutralTints.GetValueOrDefault(file.Input), legacy) == 0
+                    Material(ref bytes, material, request.Color, neutralTints.GetValueOrDefault(file.Input), legacy)
+                        == 0
                     && !file.OptionalMaterial
                 )
                     throw new InvalidDataException("Arcana tint expression missing: " + file.Input);

@@ -123,6 +123,52 @@ internal static class TerrorbladeArcanaTests
                     "Owned material bindings changed"
                 );
             }
+            {
+                // The game's own horns: "return $GemColor;" is shorter than a color. The fixture still holds those
+                // bytes, only its pointer was moved to a constant; point it back.
+                var horns = File.ReadAllBytes(files[4].input);
+                var gem = horns.AsSpan().IndexOf(new byte[] { 0x19, 0xe6, 0x16, 0x46, 0x51, 0x00 });
+                var constant = horns.AsSpan().LastIndexOf(new byte[] { 0x06, 0x19, 0x00, 0x00 }) - 15;
+                var pointer = Enumerable
+                    .Range(0, horns.Length / 4 - 1)
+                    .Select(i => i * 4)
+                    .Single(i =>
+                        i + (long)BitConverter.ToUInt32(horns, i) == constant
+                        && BitConverter.ToInt32(horns, i + 4) == 19
+                    );
+                BitConverter.GetBytes(gem - pointer).CopyTo(horns, pointer);
+                BitConverter.GetBytes(6).CopyTo(horns, pointer + 4);
+                var source = Path.Combine(root, "horns.vmat_c");
+                var output = Path.Combine(root, "horns-out.vmat_c");
+                File.WriteAllBytes(source, horns);
+                File.WriteAllText(
+                    manifest,
+                    JsonSerializer.Serialize(
+                        new { files = new[] { new { input = source, output } }, color = new[] { 255, 0, 51 } }
+                    )
+                );
+                TerrorbladeArcana.Run(manifest);
+                using var a = new Resource { FileName = source };
+                using var b = new Resource { FileName = output };
+                a.Read(source);
+                b.Read(output);
+                var old = (Material)a.DataBlock!;
+                var next = (Material)b.DataBlock!;
+                Check(
+                    !old.DynamicExpressions["g_vSpecularColor"].Contains("float3"),
+                    "Horns fixture does not read the gem"
+                );
+                Check(
+                    next.DynamicExpressions["g_vSpecularColor"] == "return float3(1,0,.2);",
+                    "Horns highlight is not the chosen color: " + next.DynamicExpressions["g_vSpecularColor"]
+                );
+                Check(
+                    old.DynamicExpressions["g_vDetailTexCoordOffset"]
+                        == next.DynamicExpressions["g_vDetailTexCoordOffset"]
+                        && old.TextureParams.OrderBy(p => p.Key).SequenceEqual(next.TextureParams.OrderBy(p => p.Key)),
+                    "Horns material changed beyond the highlight"
+                );
+            }
             using (var r = new Resource { FileName = files[5].output })
             {
                 r.Read(files[5].output);
@@ -182,6 +228,13 @@ internal static class TerrorbladeArcanaTests
                 ) == new SkiaSharp.SKColor(255, 40, 40, 37),
                 "Unrelated texture hue changed"
             );
+            var tip = TerrorbladeArcana.Accent(
+                new SkiaSharp.SKColor(40, 190, 130),
+                new[] { 163, 92, 255 },
+                new[] { 84, 183, 196 },
+                keepOffset: false
+            );
+            Check(tip.Blue > tip.Red && tip.Red > tip.Green, "A green accent did not take the chosen purple: " + tip);
             var skadiInput = Path.Combine(fixture, "skadi-tint.vmat_c");
             var skadiOutput = Path.Combine(root, "skadi.vmat_c");
             using (var materialResource = new Resource { FileName = skadiInput })

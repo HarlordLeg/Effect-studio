@@ -217,6 +217,69 @@ test('arcana rejects legacy tints on ordinary gear and recolors Rictus and the s
   }
 });
 
+test('arcana tints the blades, keeps the textures of its body and horns, and darkens them only for black', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'des-tb-blades-'));
+  try {
+    const folder = 'materials/models/heroes/terrorblade/',
+      blades = folder + 'weapon_color.vmat_c',
+      edited = folder + 'weapon_grad.vmat_c',
+      bladeTexture = folder + 'weapon_color_psd_1.vtex_c',
+      horns = folder + 'head_arcana_color.vmat_c',
+      hornTexture = folder + 'head_arcana_color_psd_1.vtex_c';
+    const bytes = (...tail) => {
+      const b = Buffer.alloc(24);
+      b.writeUInt32LE(24);
+      Buffer.from(tail).copy(b, 16);
+      return b;
+    };
+    const plain = bytes(1),
+      gem = bytes(0xe6, 0x16, 0x46, 0x51);
+    const templates = path.join(root, 'data', 'arcana-templates');
+    fs.mkdirSync(templates, { recursive: true });
+    fs.writeFileSync(
+      path.join(templates, 'terrorblade-arcana-base.vpk'),
+      packVpk(
+        new Map([
+          [horns, plain],
+          [hornTexture, plain]
+        ])
+      )
+    );
+    fs.writeFileSync(path.join(root, 'patcher'), 'native');
+    let asked;
+    const builder = {
+      root,
+      config: { patcher: 'patcher' },
+      store: {
+        archives: [],
+        read: name => (name === blades ? gem : plain),
+        closure: ([source]) => ({
+          files: source.endsWith('/weapon.vmdl_c')
+            ? new Map([
+                [blades, gem],
+                [edited, plain],
+                [bladeTexture, gem]
+              ])
+            : new Map()
+        })
+      },
+      run: async (_, args) => {
+        if (args[0] === '--capabilities') return '{"terrorbladeArcanaV4":true}';
+        const req = JSON.parse(fs.readFileSync(args[1]));
+        asked = req.files.map(f => f.name).sort();
+        for (const f of req.files) fs.writeFileSync(f.output, plain);
+      }
+    };
+    const run = color => prepareTerrorbladeArcana(builder, { hero, arcana: { ...row.arcana, color } }, []);
+    const purple = await run([163, 92, 255]);
+    assert.deepEqual(asked, [horns, blades].sort());
+    assert.ok(purple.tintMaterials.has(blades));
+    await run([0, 0, 0]);
+    assert.deepEqual(asked, [horns, hornTexture, blades].sort());
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 test('arcana does not overwrite selected cosmetic native icons and particle replacements', () => {
   const particle = 'particles/units/heroes/hero_terrorblade/terrorblade_ambient_eyes.vpcf_c',
     icon = 'panorama/images/spellicons/terrorblade_reflection_png.vtex_c';

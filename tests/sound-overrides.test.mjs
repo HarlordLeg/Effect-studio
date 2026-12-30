@@ -40,6 +40,29 @@ test('voice prefix families follow schema links, including mixed Drow prefixes a
   assert.equal(itemVoiceProfiles({ responseCriteria: ['sniper_helmet'] })[0].personaPrefix, 'sniper_helmet_snip_');
   assert.deepEqual(itemVoiceProfiles({ soundEvents: [wheel('a'), wheel('b')] }), []);
 });
+test('a sound of the whole game that several heroes replace stays stock instead of failing the build', () => {
+  const target = 'DOTA_Item.BlinkDagger.Activate',
+    row = (id, extra = []) => ({
+      hero: { id, name: id },
+      item: {
+        id: 'arcana:' + id + ':body',
+        name: 'Arcana ' + id,
+        nativeOverrides: {
+          soundEvents: [{ target, source: 'Hero_' + id + '.BlinkDagger.Arcana', type: 'sound' }, ...extra]
+        }
+      }
+    }),
+    own = { target: 'Hero_Zeus.Bolt', source: 'Hero_Zeus.Bolt.Arcana', type: 'sound' },
+    warnings = [];
+  const plan = soundOverridePlan([row('zuus', [own]), row('earthshaker'), row('axe')], { warn: m => warnings.push(m) });
+  assert.deepEqual(
+    plan.events.map(e => e.target),
+    [own.target]
+  );
+  assert.equal(plan.events[0].label, undefined);
+  assert.equal(warnings.length, 1);
+  for (const id of ['zuus', 'earthshaker', 'axe']) assert.match(warnings[0], new RegExp('Arcana ' + id));
+});
 test('two selected sounds cannot silently overwrite one another', () => {
   const choice = source => ({
     hero: { id: 'a' },
